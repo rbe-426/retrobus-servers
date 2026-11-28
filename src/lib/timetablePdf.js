@@ -13,13 +13,21 @@ export async function readTimetablePdf(buffer) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), useSystemFonts: true, isEvalSupported: false }).promise;
   const blocks = [];
+  let ocr = null;
   for (let number = 1; number <= doc.numPages; number += 1) {
-    const content = await (await doc.getPage(number)).getTextContent();
-    const items = content.items.filter((item) => item.str && item.str.trim())
+    const page = await doc.getPage(number);
+    const content = await page.getTextContent();
+    let items = content.items.filter((item) => item.str && item.str.trim())
       .map((item) => ({ text: item.str.trim(), x: item.transform[4], y: item.transform[5] }));
+    // Texte vectorisé (aucune couche texte) : reconnaissance optique de la page rendue.
+    if (!items.some((item) => TIME.test(item.text))) {
+      ocr = ocr || await createOcr();
+      items = await ocrPage(page, ocr);
+    }
     const times = items.filter((item) => TIME.test(item.text));
     if (!times.length) continue;
     const gridLeft = Math.min(...times.map((item) => item.x));
+    console.error('DBG', number, items.length, times.length, gridLeft, items.filter((i) => PERIOD.test(i.text)).map((i) => [i.text, Math.round(i.x)]).join(';'));
     const rows = [];
     for (const item of items.sort((a, b) => b.y - a.y || a.x - b.x)) {
       const row = rows.find((r) => Math.abs(r.y - item.y) <= 2.5);
@@ -33,11 +41,89 @@ export async function readTimetablePdf(buffer) {
       const rowTimes = row.items.filter((item) => TIME.test(item.text));
       const name = row.items.filter((item) => !TIME.test(item.text) && item.x >= gridLeft * 0.45 && item.x < gridLeft - 2)
         .sort((a, b) => a.x - b.x).map((item) => item.text).join(' ').replace(/\s+-\s+/g, ' - ').trim();
-      if (!name) continue;
+      if (!name || !rowTimes.length) continue;
       block.rows.push({ name, times: rowTimes.map((item) => ({ x: item.x, minutes: toMinutes(item.text) })) });
     }
   }
+  if (ocr) await ocr.terminate().catch(() => {});
   return blocks.filter((block) => block.rows.length > 1 && block.rows.some((row) => row.times.length));
+}
+
+async function createOcr() {
+  const { createWorker } = await import('tesseract.js');
+  return createWorker('fra', 1, { cachePath: process.env.TESSDATA_CACHE || undefined });
+}
+
+const OCR_SCALE = 3;
+
+// Les bandeaux de période sont en blanc sur fond noir, ignorés par la lecture de page : on les détecte puis on les lit un par un.
+async function ocrPage(page, worker) {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const viewport = page.getViewport({ scale: OCR_SCALE });
+  const width = Math.ceil(viewport.width);
+  const height = Math.ceil(viewport.height);
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+  const normal = await worker.recognize(canvas.toBuffer('image/png'), {}, { blocks: true });
+  const items = ocrItems(normal.data, viewport.height, false);
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+  const from = Math.floor(width * 0.3);
+  const dark = (x, y) => { const i = (y * width + x) * 4; return pixels[i] < 70 && pixels[i + 1] < 70 && pixels[i + 2] < 70; };
+  const bars = [];
+  let start = null;
+  for (let y = 0; y <= height; y += 1) {
+    let count = 0;
+    if (y < height) for (let x = from; x < width; x += 2) if (dark(x, y)) count += 1;
+    const isBar = count > (width - from) / 2 * 0.5;
+    if (isBar && start === null) start = y;
+    if (!isBar && start !== null) { if (y - start >= 20 && y - start <= 120) bars.push({ y0: start, y1: y }); start = null; }
+  }
+  for (const bar of bars) {
+    const mid = Math.floor((bar.y0 + bar.y1) / 2);
+    let x0 = from; while (x0 < width && !dark(x0, mid)) x0 += 1;
+    let x1 = width - 1; while (x1 > x0 && !dark(x1, mid)) x1 -= 1;
+    if (x1 - x0 < 100) continue;
+    const crop = createCanvas(x1 - x0 + 40, bar.y1 - bar.y0 + 40);
+    const cctx = crop.getContext('2d');
+    cctx.fillStyle = '#fff';
+    cctx.fillRect(0, 0, crop.width, crop.height);
+    cctx.drawImage(canvas, x0, bar.y0, x1 - x0, bar.y1 - bar.y0, 20, 20, x1 - x0, bar.y1 - bar.y0);
+    const cp = cctx.getImageData(0, 0, crop.width, crop.height);
+    for (let i = 0; i < cp.data.length; i += 4) { cp.data[i] = 255 - cp.data[i]; cp.data[i + 1] = 255 - cp.data[i + 1]; cp.data[i + 2] = 255 - cp.data[i + 2]; }
+    cctx.putImageData(cp, 0, 0);
+    const { data } = await worker.recognize(crop.toBuffer('image/png'));
+    const text = String(data.text || '').replace(/\s+/g, ' ').trim();
+    if (PERIOD.test(text)) items.push({ text, x: x0 / OCR_SCALE, y: (height - mid) / OCR_SCALE });
+  }
+  return items;
+}
+
+function ocrItems(data, height, onlyPeriods) {
+  const items = [];
+  const toY = (w) => (height - (w.bbox.y0 + w.bbox.y1) / 2) / OCR_SCALE;
+  for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
+    let phrase = null;
+    for (const w of (l.words || []).filter((word) => word.text && word.text.trim())) {
+      const text = w.text.trim();
+      const time = /^\d{1,2}[:h.]?\d{2}$/.test(text);
+      if (time && !onlyPeriods) {
+        phrase = null;
+        items.push({ text: text.replace(/^(\d{1,2})[:h.]?(\d{2})$/, '$1:$2'), x: w.bbox.x0 / OCR_SCALE, y: toY(w), loose: !/[:h.]/.test(text) });
+      } else if (phrase && w.bbox.x0 - phrase.end < 25) {
+        phrase.item.text += ` ${text}`;
+        phrase.end = w.bbox.x1;
+      } else {
+        const item = { text, x: w.bbox.x0 / OCR_SCALE, y: toY(w) };
+        items.push(item);
+        phrase = { item, end: w.bbox.x1 };
+      }
+    }
+  }
+  // Une heure sans « : » (ex. 1212) n'est retenue que sur une ligne de grille déjà lue (évite d'y prendre un millésime).
+  const strictPerRow = (y) => items.filter((i) => !i.loose && Math.abs(i.y - y) <= 2.5).length;
+  return (onlyPeriods ? items.filter((item) => PERIOD.test(item.text)) : items)
+    .filter((item) => !item.loose || strictPerRow(item.y) >= 5);
 }
 
 // Colonnes d'un bloc : abscisses regroupées (tolérance 6 pt), triées de gauche à droite.
