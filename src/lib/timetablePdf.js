@@ -94,6 +94,7 @@ async function ocrPage(page, worker) {
     cctx.putImageData(cp, 0, 0);
     const { data } = await worker.recognize(crop.toBuffer('image/png'));
     const text = String(data.text || '').replace(/\s+/g, ' ').trim();
+    console.error('BAR', bar.y0, bar.y1, x0, x1, text);
     if (PERIOD.test(text)) items.push({ text, x: x0 / OCR_SCALE, y: (height - mid) / OCR_SCALE });
   }
   return items;
@@ -123,7 +124,8 @@ function ocrItems(data, height, onlyPeriods) {
   // Une heure sans « : » (ex. 1212) n'est retenue que sur une ligne de grille déjà lue (évite d'y prendre un millésime).
   const strictPerRow = (y) => items.filter((i) => !i.loose && Math.abs(i.y - y) <= 2.5).length;
   return (onlyPeriods ? items.filter((item) => PERIOD.test(item.text)) : items)
-    .filter((item) => !item.loose || strictPerRow(item.y) >= 5);
+    .filter((item) => !item.loose || strictPerRow(item.y) >= 5)
+    .filter((item) => !PERIOD.test(item.text));
 }
 
 // Colonnes d'un bloc : abscisses regroupées (tolérance 6 pt), triées de gauche à droite.
