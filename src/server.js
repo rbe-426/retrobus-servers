@@ -4599,6 +4599,7 @@ const normalizeIneoLineStops = (raw) => (Array.isArray(raw) ? raw.slice(0, 300) 
   label: String(stop?.label || '').trim().slice(0, 120),
   lat: Number(stop?.lat),
   lng: Number(stop?.lng),
+  ...(String(stop?.spoken || '').trim() ? { spoken: String(stop.spoken).trim().slice(0, 120) } : {}),
   ...(stop?.offset !== null && stop?.offset !== undefined && stop?.offset !== '' && Number.isInteger(Number(stop.offset)) && Number(stop.offset) >= 0 && Number(stop.offset) <= 1440 ? { offset: Number(stop.offset) } : {}),
 })).filter((stop) => stop.label && Number.isFinite(stop.lat) && Number.isFinite(stop.lng) && Math.abs(stop.lat) <= 90 && Math.abs(stop.lng) <= 180);
 
@@ -4997,7 +4998,7 @@ const buildIneoUcConsolePayload = async (parc) => {
         direction: String(route.direction || ''), routeName: String(route.routeName || ''), lineName: String(route.lineName || ''),
         color: String(route.color || ''), shortened: route.shortened === true, scheduledDeparture: route.scheduledDeparture ? String(route.scheduledDeparture) : '',
         stops: (Array.isArray(route.stops) ? route.stops : []).slice(0, 300)
-          .map((stop) => ({ city: String(stop?.city || ''), label: String(stop?.label || ''), lat: Number(stop?.lat), lng: Number(stop?.lng) }))
+          .map((stop) => ({ city: String(stop?.city || ''), label: String(stop?.label || ''), spoken: String(stop?.spoken || ''), scheduledTime: String(stop?.scheduledTime || ''), lat: Number(stop?.lat), lng: Number(stop?.lng) }))
           .filter((stop) => stop.label && Number.isFinite(stop.lat) && Number.isFinite(stop.lng)),
         path: (Array.isArray(route.path) ? route.path : []).filter((_, i, all) => all.length <= 1500 || i % Math.ceil(all.length / 1500) === 0),
       });
