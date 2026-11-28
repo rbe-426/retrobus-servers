@@ -27,7 +27,6 @@ export async function readTimetablePdf(buffer) {
     const times = items.filter((item) => TIME.test(item.text));
     if (!times.length) continue;
     const gridLeft = Math.min(...times.map((item) => item.x));
-    console.error('DBG', number, items.length, times.length, gridLeft, items.filter((i) => PERIOD.test(i.text)).map((i) => [i.text, Math.round(i.x)]).join(';'));
     const rows = [];
     for (const item of items.sort((a, b) => b.y - a.y || a.x - b.x)) {
       const row = rows.find((r) => Math.abs(r.y - item.y) <= 2.5);
@@ -80,22 +79,26 @@ async function ocrPage(page, worker) {
     if (!isBar && start !== null) { if (y - start >= 20 && y - start <= 120) bars.push({ y0: start, y1: y }); start = null; }
   }
   for (const bar of bars) {
-    const mid = Math.floor((bar.y0 + bar.y1) / 2);
-    let x0 = from; while (x0 < width && !dark(x0, mid)) x0 += 1;
-    let x1 = width - 1; while (x1 > x0 && !dark(x1, mid)) x1 -= 1;
+    const colDark = (x) => { let n = 0; let t = 0; for (let y = bar.y0 + 2; y < bar.y1 - 2; y += 2) { t += 1; if (dark(x, y)) n += 1; } return t > 0 && n / t >= 0.5; };
+    let x0 = from; while (x0 < width && !colDark(x0)) x0 += 1;
+    let x1 = width - 1; while (x1 > x0 && !colDark(x1)) x1 -= 1;
     if (x1 - x0 < 100) continue;
-    const crop = createCanvas(x1 - x0 + 40, bar.y1 - bar.y0 + 40);
+    const scale = 2;
+    const crop = createCanvas((x1 - x0 + 40) * scale, (bar.y1 - bar.y0 + 40) * scale);
     const cctx = crop.getContext('2d');
     cctx.fillStyle = '#fff';
     cctx.fillRect(0, 0, crop.width, crop.height);
-    cctx.drawImage(canvas, x0, bar.y0, x1 - x0, bar.y1 - bar.y0, 20, 20, x1 - x0, bar.y1 - bar.y0);
+    cctx.drawImage(canvas, x0, bar.y0, x1 - x0, bar.y1 - bar.y0, 20 * scale, 20 * scale, (x1 - x0) * scale, (bar.y1 - bar.y0) * scale);
     const cp = cctx.getImageData(0, 0, crop.width, crop.height);
     for (let i = 0; i < cp.data.length; i += 4) { cp.data[i] = 255 - cp.data[i]; cp.data[i + 1] = 255 - cp.data[i + 1]; cp.data[i + 2] = 255 - cp.data[i + 2]; }
     cctx.putImageData(cp, 0, 0);
+    await worker.setParameters({ tessedit_pageseg_mode: '7' });
     const { data } = await worker.recognize(crop.toBuffer('image/png'));
+    await worker.setParameters({ tessedit_pageseg_mode: '3' });
     const text = String(data.text || '').replace(/\s+/g, ' ').trim();
-    console.error('BAR', bar.y0, bar.y1, x0, x1, text);
-    if (PERIOD.test(text)) items.push({ text, x: x0 / OCR_SCALE, y: (height - mid) / OCR_SCALE });
+    console.error('BAR', bar.y0, bar.y1, x0, x1, JSON.stringify(text));
+    if (!text) (await import('fs')).writeFileSync('C:/Temp/bar_' + bar.y0 + '_' + x0 + '.png', crop.toBuffer('image/png'));
+    if (PERIOD.test(text)) items.push({ text, x: x0 / OCR_SCALE, y: (height - (bar.y0 + bar.y1) / 2) / OCR_SCALE });
   }
   return items;
 }
