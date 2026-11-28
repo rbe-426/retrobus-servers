@@ -86,18 +86,20 @@ async function ocrPage(page, worker) {
     const scale = 2;
     const crop = createCanvas((x1 - x0 + 40) * scale, (bar.y1 - bar.y0 + 40) * scale);
     const cctx = crop.getContext('2d');
-    cctx.fillStyle = '#fff';
+    cctx.fillStyle = '#000';
     cctx.fillRect(0, 0, crop.width, crop.height);
     cctx.drawImage(canvas, x0, bar.y0, x1 - x0, bar.y1 - bar.y0, 20 * scale, 20 * scale, (x1 - x0) * scale, (bar.y1 - bar.y0) * scale);
     const cp = cctx.getImageData(0, 0, crop.width, crop.height);
     for (let i = 0; i < cp.data.length; i += 4) { cp.data[i] = 255 - cp.data[i]; cp.data[i + 1] = 255 - cp.data[i + 1]; cp.data[i + 2] = 255 - cp.data[i + 2]; }
     cctx.putImageData(cp, 0, 0);
     await worker.setParameters({ tessedit_pageseg_mode: '7' });
-    const { data } = await worker.recognize(crop.toBuffer('image/png'));
+    let { data } = await worker.recognize(crop.toBuffer('image/png'));
+    let text = String(data.text || '').replace(/\s+/g, ' ').trim();
+    if (!PERIOD.test(text)) {
+      ({ data } = await worker.recognize(crop.toBuffer('image/png'), { rectangle: { left: 0, top: 0, width: Math.min(crop.width, 700), height: crop.height - 12 } }));
+      text = String(data.text || '').replace(/\s+/g, ' ').trim();
+    }
     await worker.setParameters({ tessedit_pageseg_mode: '3' });
-    const text = String(data.text || '').replace(/\s+/g, ' ').trim();
-    console.error('BAR', bar.y0, bar.y1, x0, x1, JSON.stringify(text));
-    if (!text) (await import('fs')).writeFileSync('C:/Temp/bar_' + bar.y0 + '_' + x0 + '.png', crop.toBuffer('image/png'));
     if (PERIOD.test(text)) items.push({ text, x: x0 / OCR_SCALE, y: (height - (bar.y0 + bar.y1) / 2) / OCR_SCALE });
   }
   return items;

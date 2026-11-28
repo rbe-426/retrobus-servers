@@ -164,6 +164,7 @@ const roundCoord = (value) => Math.round(finiteOr(value, 0) * 1e6) / 1e6;
 const sanitizeStops = (value) => (Array.isArray(value) ? value : []).slice(0, 300).map((stop) => ({
   city: textOf(stop?.city, 80),
   label: textOf(stop?.label, 120),
+  spoken: textOf(stop?.spoken, 120),
   lat: roundCoord(stop?.lat),
   lng: roundCoord(stop?.lng),
 }));
