@@ -165,6 +165,7 @@ const sanitizeStops = (value) => (Array.isArray(value) ? value : []).slice(0, 30
   city: textOf(stop?.city, 80),
   label: textOf(stop?.label, 120),
   spoken: textOf(stop?.spoken, 120),
+  spokenCity: textOf(stop?.spokenCity, 120),
   lat: roundCoord(stop?.lat),
   lng: roundCoord(stop?.lng),
 }));
