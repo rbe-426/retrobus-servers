@@ -4599,6 +4599,7 @@ const normalizeIneoLineStops = (raw) => (Array.isArray(raw) ? raw.slice(0, 300) 
   label: String(stop?.label || '').trim().slice(0, 120),
   lat: Number(stop?.lat),
   lng: Number(stop?.lng),
+  ...(stop?.offset !== null && stop?.offset !== undefined && stop?.offset !== '' && Number.isInteger(Number(stop.offset)) && Number(stop.offset) >= 0 && Number(stop.offset) <= 1440 ? { offset: Number(stop.offset) } : {}),
 })).filter((stop) => stop.label && Number.isFinite(stop.lat) && Number.isFinite(stop.lng) && Math.abs(stop.lat) <= 90 && Math.abs(stop.lng) <= 180);
 
 const normalizeIneoLinePath = (raw) => (Array.isArray(raw) ? raw.slice(0, 5000) : [])
@@ -4648,8 +4649,14 @@ const buildIneoMissionRoute = async (mission) => {
   const line = await prisma.ineoLine.findUnique({ where: { id: course.lineId } });
   if (!line) return { ...base, routeName: course.lineName || 'Ligne supprimée', lineName: course.lineName || null, color: null, stops: [], path: [] };
   const outbound = course.direction === 'ALLER';
+  const clockAt = (offset) => {
+    const m = /^(\d{2}):(\d{2})$/.exec(course.departureTime || '');
+    if (!m || !Number.isInteger(offset)) return null;
+    const total = Number(m[1]) * 60 + Number(m[2]) + offset;
+    return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  };
   const stops = (Array.isArray(outbound ? line.outboundStops : line.returnStops) ? (outbound ? line.outboundStops : line.returnStops) : [])
-    .map((stop) => ({ ...stop, label: stop.city ? `${stop.city} – ${stop.label}` : stop.label, scheduledTime: null }));
+    .map((stop) => ({ ...stop, label: stop.city ? `${stop.city} – ${stop.label}` : stop.label, scheduledTime: clockAt(stop.offset) }));
   const path = Array.isArray(outbound ? line.outboundPath : line.returnPath) ? (outbound ? line.outboundPath : line.returnPath) : [];
   // Course écourtée depuis le Gestionnaire : le terminus devient l'arrêt choisi.
   const shortened = Number.isInteger(course.endStopIndex) && course.endStopIndex >= 0 && course.endStopIndex < stops.length - 1;
@@ -11308,6 +11315,7 @@ app.post('/finance/scheduled-expenses/:id/execute', requireAuth, async (req, res
 // ─── Import relevé bancaire structuré ────────────────────────────────────────
 import { parseBankStatementFile } from './lib/bankStatementImportParser.js';
 import { computeBusRoute, analyzeStops } from './lib/busRouting.js';
+import { readTimetablePdf, matchTimetable } from './lib/timetablePdf.js';
 const bankStatementUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
 
 app.post(
@@ -14935,6 +14943,24 @@ app.get(['/ineo/route', '/api/ineo/route'], requireAuth, requireIneoOperationsAc
 });
 
 // Tracé bus sur route (Valhalla, profil bus : voies de transport urbain, sens interdits, contrôle poids lourd) et optimisations d'arrêts.
+// Fiche horaire PDF : renvoie, pour chaque arrêt de l'itinéraire, le décalage en minutes depuis le premier arrêt reconnu.
+app.post(['/ineo/timetable-import', '/api/ineo/timetable-import'], requireAuth, requireIneoOperationsAccess, async (req, res) => {
+  try {
+    const buffer = Buffer.from(String(req.body?.pdf || ''), 'base64');
+    if (buffer.length < 100 || buffer.slice(0, 4).toString() !== '%PDF') return res.status(400).json({ error: 'Le fichier n’est pas un PDF.' });
+    const stops = (Array.isArray(req.body?.stops) ? req.body.stops : []).slice(0, 300).map((stop) => ({ label: String(stop?.label || '') }));
+    if (stops.length < 2) return res.status(400).json({ error: 'L’itinéraire doit comporter au moins 2 arrêts.' });
+    const blocks = await readTimetablePdf(buffer);
+    if (!blocks.length) return res.status(422).json({ error: 'Aucune grille d’horaires lisible dans ce PDF.' });
+    const result = matchTimetable(blocks, stops);
+    if (result.error) return res.status(422).json({ error: result.error });
+    res.json(result);
+  } catch (error) {
+    console.error('POST /api/ineo/timetable-import:', error.message);
+    res.status(500).json({ error: 'Lecture de la fiche horaire impossible' });
+  }
+});
+
 app.post(['/ineo/bus-route', '/api/ineo/bus-route'], requireAuth, requireIneoOperationsAccess, async (req, res) => {
   const points = (Array.isArray(req.body?.points) ? req.body.points : [])
     .map((point) => ({ lat: Number(point?.lat), lng: Number(point?.lng), label: String(point?.label || '').slice(0, 120) }))
