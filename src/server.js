@@ -4616,6 +4616,7 @@ const normalizeIneoMissionCourses = (raw) => (Array.isArray(raw) ? raw.slice(0, 
   // Recalage : course écourtée (terminus provisoire) ou qui reprend à un arrêt intermédiaire.
   ...(Number.isInteger(course?.endStopIndex) && course.endStopIndex >= 0 ? { endStopIndex: course.endStopIndex } : {}),
   ...(Number.isInteger(course?.startStopIndex) && course.startStopIndex >= 0 ? { startStopIndex: course.startStopIndex } : {}),
+  ...(course?.depotLineId ? { depotLineId: String(course.depotLineId).trim(), depotDirection: String(course.depotDirection || 'ALLER').toUpperCase() === 'RETOUR' ? 'RETOUR' : 'ALLER', depotStopIndex: Number.isInteger(course.depotStopIndex) && course.depotStopIndex >= 0 ? course.depotStopIndex : 0 } : {}),
 })).filter((course) => INEO_COURSE_DIRECTIONS.includes(course.direction) && (course.direction === 'HLP' || course.lineId));
 
 const resolveIneoMissionPlan = async (body, serviceReference, courseReference) => {
@@ -4650,6 +4651,22 @@ const buildIneoMissionRoute = async (mission) => {
   const index = Math.max(0, Math.min(Number(mission.courseIndex) || 0, courses.length - 1));
   const course = courses[index];
   const base = { courseNumber: index + 1, courseCount: courses.length, direction: course.direction, scheduledDeparture: course.departureTime || null };
+  if (course.direction === 'HLP' && course.depotLineId) {
+    // Retour au dépôt : du terminus de la course précédente (après écourtage) vers l'arrêt du dépôt.
+    const depotLine = await prisma.ineoLine.findUnique({ where: { id: course.depotLineId } });
+    const depotList = depotLine ? (course.depotDirection === 'RETOUR' ? depotLine.returnStops : depotLine.outboundStops) : null;
+    const depot = Array.isArray(depotList) ? depotList[course.depotStopIndex || 0] : null;
+    const prev = courses[index - 1];
+    const prevLine = prev && prev.lineId ? await prisma.ineoLine.findUnique({ where: { id: prev.lineId } }) : null;
+    const prevList = prevLine ? (prev.direction === 'RETOUR' ? prevLine.returnStops : prevLine.outboundStops) : null;
+    let from = null;
+    if (Array.isArray(prevList) && prevList.length) {
+      const cut = Number.isInteger(prev.endStopIndex) && prev.endStopIndex >= 0 && prev.endStopIndex < prevList.length ? prev.endStopIndex : prevList.length - 1;
+      from = prevList[cut];
+    }
+    const named = (stop) => ({ ...stop, label: stop.city ? `${stop.city} – ${stop.label}` : stop.label, scheduledTime: null });
+    return { ...base, routeName: 'Retour au dépôt', lineName: course.lineName || 'Retour dépôt', color: prevLine?.color || null, stops: [from, depot].filter(Boolean).map(named), path: [] };
+  }
   if (course.direction === 'HLP' || !course.lineId) return { ...base, routeName: 'Haut-le-pied', lineName: course.lineName || null, color: null, stops: [], path: [] };
   const line = await prisma.ineoLine.findUnique({ where: { id: course.lineId } });
   if (!line) return { ...base, routeName: course.lineName || 'Ligne supprimée', lineName: course.lineName || null, color: null, stops: [], path: [] };
@@ -4913,7 +4930,7 @@ app.post(['/ineo/missions/:id/realign', '/api/ineo/missions/:id/realign'], requi
       if (!base[target]) return res.status(400).json({ error: 'Course invalide' });
       if (mission.status === 'ACTIVE' && target < (mission.courseIndex || 0)) return res.status(409).json({ error: 'Course déjà effectuée' });
       // Une reprise déjà enregistrée juste après est remplacée (ou retirée), jamais dupliquée.
-      const existing = base[target + 1] && Number.isInteger(base[target + 1].startStopIndex) ? 1 : 0;
+      const existing = base[target + 1] && (Number.isInteger(base[target + 1].startStopIndex) || base[target + 1].depotLineId) ? 1 : 0;
       if (existing && mission.status === 'ACTIVE' && target + 1 <= (mission.courseIndex || 0)) return res.status(409).json({ error: 'Reprise déjà entamée' });
       if (body.resume === null) {
         if (existing) data.courses = [...base.slice(0, target + 1), ...base.slice(target + 2)];
@@ -4923,11 +4940,17 @@ app.post(['/ineo/missions/:id/realign', '/api/ineo/missions/:id/realign'], requi
       const line = lineId ? await prisma.ineoLine.findUnique({ where: { id: lineId } }) : null;
       if (!line || !['ALLER', 'RETOUR'].includes(direction)) return res.status(400).json({ error: 'Ligne ou sens de reprise invalide' });
       const startStopIndex = Number(body.resume.startStopIndex) || 0;
+      if (body.resume.depot === true) {
+        const depotList = Array.isArray(direction === 'RETOUR' ? line.returnStops : line.outboundStops) ? (direction === 'RETOUR' ? line.returnStops : line.outboundStops) : [];
+        if (!depotList[startStopIndex]) return res.status(400).json({ error: 'Arrêt du dépôt invalide' });
+        data.courses = [...base.slice(0, target + 1), { lineId: '', lineName: 'Retour dépôt', direction: 'HLP', departureTime: null, depotLineId: lineId, depotDirection: direction, depotStopIndex: startStopIndex }, ...base.slice(target + 1 + existing)];
+      } else {
       const resumeStops = Array.isArray(direction === 'ALLER' ? line.outboundStops : line.returnStops) ? (direction === 'ALLER' ? line.outboundStops : line.returnStops) : [];
       if (!Number.isInteger(startStopIndex) || startStopIndex < 0 || startStopIndex >= resumeStops.length - 1) return res.status(400).json({ error: 'Arrêt de reprise invalide' });
       const departureTime = /^\d{2}:\d{2}$/.test(String(body.resume.departureTime || '').trim()) ? String(body.resume.departureTime).trim() : null;
       const resumed = { lineId, lineName: line.name, direction, departureTime, startStopIndex };
       data.courses = [...base.slice(0, target + 1), resumed, ...base.slice(target + 1 + existing)];
+      }
       }
     }
     if (body.driverIdentifier) {
