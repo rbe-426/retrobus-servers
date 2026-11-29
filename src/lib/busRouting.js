@@ -97,9 +97,10 @@ const postValhalla = async (path, body, signal) => {
 
 const toLocation = (point) => ({ lat: point.lat, lon: point.lng, type: 'break' });
 
+// Arrêts intermédiaires en break_through : les tronçons restent séparés mais le bus ne fait pas demi-tour sur place à l'arrêt.
 const valhallaRoute = async (points, costing, vehicle, signal) => {
   const data = await postValhalla('/route', {
-    locations: points.map(toLocation),
+    locations: points.map((point, index) => ({ ...toLocation(point), type: index === 0 || index === points.length - 1 ? 'break' : 'break_through' })),
     costing,
     costing_options: costingOptions(costing, vehicle),
     directions_type: 'none',
