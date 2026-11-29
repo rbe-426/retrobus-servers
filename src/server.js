@@ -4613,6 +4613,9 @@ const normalizeIneoMissionCourses = (raw) => (Array.isArray(raw) ? raw.slice(0, 
   lineId: String(course?.lineId || '').trim(),
   direction: String(course?.direction || '').trim().toUpperCase(),
   departureTime: /^\d{2}:\d{2}$/.test(String(course?.departureTime || '').trim()) ? String(course.departureTime).trim() : null,
+  // Recalage : course écourtée (terminus provisoire) ou qui reprend à un arrêt intermédiaire.
+  ...(Number.isInteger(course?.endStopIndex) && course.endStopIndex >= 0 ? { endStopIndex: course.endStopIndex } : {}),
+  ...(Number.isInteger(course?.startStopIndex) && course.startStopIndex > 0 ? { startStopIndex: course.startStopIndex } : {}),
 })).filter((course) => INEO_COURSE_DIRECTIONS.includes(course.direction) && (course.direction === 'HLP' || course.lineId));
 
 const resolveIneoMissionPlan = async (body, serviceReference, courseReference) => {
@@ -4657,13 +4660,17 @@ const buildIneoMissionRoute = async (mission) => {
     const total = Number(m[1]) * 60 + Number(m[2]) + offset;
     return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
   };
-  const stops = (Array.isArray(outbound ? line.outboundStops : line.returnStops) ? (outbound ? line.outboundStops : line.returnStops) : [])
-    .map((stop) => ({ ...stop, label: stop.city ? `${stop.city} – ${stop.label}` : stop.label, scheduledTime: clockAt(stop.offset) }));
+  let stops = (Array.isArray(outbound ? line.outboundStops : line.returnStops) ? (outbound ? line.outboundStops : line.returnStops) : []);
   const path = Array.isArray(outbound ? line.outboundPath : line.returnPath) ? (outbound ? line.outboundPath : line.returnPath) : [];
   // Course écourtée depuis le Gestionnaire : le terminus devient l'arrêt choisi.
   const shortened = Number.isInteger(course.endStopIndex) && course.endStopIndex >= 0 && course.endStopIndex < stops.length - 1;
-  if (shortened) stops.length = course.endStopIndex + 1;
-  return { ...base, routeName: `${line.name} → ${outbound ? line.destination2 : line.destination1}`, lineName: line.name, color: line.color, stops, path, shortened };
+  if (shortened) stops = stops.slice(0, course.endStopIndex + 1);
+  // Course reprise à un arrêt intermédiaire : elle part de cet arrêt, les horaires sont recalés dessus.
+  const resumed = Number.isInteger(course.startStopIndex) && course.startStopIndex > 0 && course.startStopIndex < stops.length - 1;
+  const shift = resumed && Number.isInteger(stops[course.startStopIndex].offset) ? stops[course.startStopIndex].offset : 0;
+  if (resumed) stops = stops.slice(course.startStopIndex);
+  stops = stops.map((stop) => ({ ...stop, label: stop.city ? `${stop.city} – ${stop.label}` : stop.label, scheduledTime: clockAt(Number.isInteger(stop.offset) ? stop.offset - shift : null) }));
+  return { ...base, routeName: `${line.name} → ${outbound ? line.destination2 : line.destination1}`, lineName: line.name, color: line.color, stops, path, shortened, resumed };
 };
 
 app.get(['/ineo/lines', '/api/ineo/lines'], requireAuth, requireIneoOperationsAccess, async (_req, res) => {
@@ -4898,6 +4905,23 @@ app.post(['/ineo/missions/:id/realign', '/api/ineo/missions/:id/realign'], requi
         const { endStopIndex, ...rest } = course;
         return end === null ? rest : { ...rest, endStopIndex: end };
       });
+    }
+    // Service coupé en deux : la course ciblée s'arrête à endStopIndex et une course de reprise (autre ligne ou sens) est insérée juste après.
+    if (body.resume && typeof body.resume === 'object') {
+      const base = (data.courses || courses);
+      const target = Number.isInteger(Number(body.endCourseIndex)) && body.endCourseIndex !== null ? Number(body.endCourseIndex) : (data.courseIndex ?? mission.courseIndex ?? 0);
+      if (!base[target]) return res.status(400).json({ error: 'Course invalide' });
+      if (mission.status === 'ACTIVE' && target < (mission.courseIndex || 0)) return res.status(409).json({ error: 'Course déjà effectuée' });
+      const direction = String(body.resume.direction || '').toUpperCase();
+      const lineId = String(body.resume.lineId || '').trim();
+      const line = lineId ? await prisma.ineoLine.findUnique({ where: { id: lineId } }) : null;
+      if (!line || !['ALLER', 'RETOUR'].includes(direction)) return res.status(400).json({ error: 'Ligne ou sens de reprise invalide' });
+      const startStopIndex = Number(body.resume.startStopIndex) || 0;
+      const resumeStops = Array.isArray(direction === 'ALLER' ? line.outboundStops : line.returnStops) ? (direction === 'ALLER' ? line.outboundStops : line.returnStops) : [];
+      if (!Number.isInteger(startStopIndex) || startStopIndex < 0 || startStopIndex >= resumeStops.length - 1) return res.status(400).json({ error: 'Arrêt de reprise invalide' });
+      const departureTime = /^\d{2}:\d{2}$/.test(String(body.resume.departureTime || '').trim()) ? String(body.resume.departureTime).trim() : null;
+      const resumed = { lineId, lineName: line.name, direction, departureTime, ...(startStopIndex > 0 ? { startStopIndex } : {}) };
+      data.courses = [...base.slice(0, target + 1), resumed, ...base.slice(target + 1)];
     }
     if (body.driverIdentifier) {
       const issue = await getIneoAssignmentIssue(body.driverIdentifier, Boolean(body.allowExpiredFimo));
