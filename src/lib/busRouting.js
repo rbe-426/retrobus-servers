@@ -110,9 +110,30 @@ const valhallaRoute = async (points, costing, vehicle, signal) => {
     timeS: leg.summary.time,
     km: leg.summary.length,
   }));
+  legs.forEach(trimPivots);
   trimSpurs(legs);
   return legs;
 };
+
+// Avec break_through, Valhalla renvoie un seul tronçon : l'aller-retour en impasse est alors au milieu du tracé (le chemin repasse sur les mêmes points en sens inverse).
+const trimPivots = (leg) => {
+  let coords = leg.coords;
+  let p = 1;
+  while (p < coords.length - 1) {
+    let k = 0;
+    while (p - k - 1 >= 0 && p + k + 1 < coords.length && distanceMeters(coords[p - k - 1], coords[p + k + 1]) <= PIVOT_TOL_M) k += 1;
+    if (k === 0) { p += 1; continue; }
+    let oneWayM = 0;
+    for (let j = p - k; j < p; j += 1) oneWayM += distanceMeters(coords[j], coords[j + 1]);
+    if (oneWayM > SPUR_MAX_M) { p += 1; continue; }
+    coords = coords.slice(0, p - k + 1).concat(coords.slice(p + k + 1));
+    leg.km = Math.max(0, (leg.km || 0) - (2 * oneWayM) / 1000);
+    p = Math.max(1, p - k);
+  }
+  leg.coords = coords;
+};
+
+const PIVOT_TOL_M = 6;
 
 const SPUR_MAX_M = 250;
 const SAME_POINT_M = 3;
@@ -334,3 +355,5 @@ export async function analyzeStops(points, vehicle = {}, signal) {
 
   return suggestions;
 }
+
+
