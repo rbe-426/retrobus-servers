@@ -4615,7 +4615,7 @@ const normalizeIneoMissionCourses = (raw) => (Array.isArray(raw) ? raw.slice(0, 
   departureTime: /^\d{2}:\d{2}$/.test(String(course?.departureTime || '').trim()) ? String(course.departureTime).trim() : null,
   // Recalage : course écourtée (terminus provisoire) ou qui reprend à un arrêt intermédiaire.
   ...(Number.isInteger(course?.endStopIndex) && course.endStopIndex >= 0 ? { endStopIndex: course.endStopIndex } : {}),
-  ...(Number.isInteger(course?.startStopIndex) && course.startStopIndex > 0 ? { startStopIndex: course.startStopIndex } : {}),
+  ...(Number.isInteger(course?.startStopIndex) && course.startStopIndex >= 0 ? { startStopIndex: course.startStopIndex } : {}),
 })).filter((course) => INEO_COURSE_DIRECTIONS.includes(course.direction) && (course.direction === 'HLP' || course.lineId));
 
 const resolveIneoMissionPlan = async (body, serviceReference, courseReference) => {
@@ -4907,11 +4907,17 @@ app.post(['/ineo/missions/:id/realign', '/api/ineo/missions/:id/realign'], requi
       });
     }
     // Service coupé en deux : la course ciblée s'arrête à endStopIndex et une course de reprise (autre ligne ou sens) est insérée juste après.
-    if (body.resume && typeof body.resume === 'object') {
+    if (body.resume !== undefined) {
       const base = (data.courses || courses);
       const target = Number.isInteger(Number(body.endCourseIndex)) && body.endCourseIndex !== null ? Number(body.endCourseIndex) : (data.courseIndex ?? mission.courseIndex ?? 0);
       if (!base[target]) return res.status(400).json({ error: 'Course invalide' });
       if (mission.status === 'ACTIVE' && target < (mission.courseIndex || 0)) return res.status(409).json({ error: 'Course déjà effectuée' });
+      // Une reprise déjà enregistrée juste après est remplacée (ou retirée), jamais dupliquée.
+      const existing = base[target + 1] && Number.isInteger(base[target + 1].startStopIndex) ? 1 : 0;
+      if (existing && mission.status === 'ACTIVE' && target + 1 <= (mission.courseIndex || 0)) return res.status(409).json({ error: 'Reprise déjà entamée' });
+      if (body.resume === null) {
+        if (existing) data.courses = [...base.slice(0, target + 1), ...base.slice(target + 2)];
+      } else if (typeof body.resume === 'object') {
       const direction = String(body.resume.direction || '').toUpperCase();
       const lineId = String(body.resume.lineId || '').trim();
       const line = lineId ? await prisma.ineoLine.findUnique({ where: { id: lineId } }) : null;
@@ -4920,8 +4926,9 @@ app.post(['/ineo/missions/:id/realign', '/api/ineo/missions/:id/realign'], requi
       const resumeStops = Array.isArray(direction === 'ALLER' ? line.outboundStops : line.returnStops) ? (direction === 'ALLER' ? line.outboundStops : line.returnStops) : [];
       if (!Number.isInteger(startStopIndex) || startStopIndex < 0 || startStopIndex >= resumeStops.length - 1) return res.status(400).json({ error: 'Arrêt de reprise invalide' });
       const departureTime = /^\d{2}:\d{2}$/.test(String(body.resume.departureTime || '').trim()) ? String(body.resume.departureTime).trim() : null;
-      const resumed = { lineId, lineName: line.name, direction, departureTime, ...(startStopIndex > 0 ? { startStopIndex } : {}) };
-      data.courses = [...base.slice(0, target + 1), resumed, ...base.slice(target + 1)];
+      const resumed = { lineId, lineName: line.name, direction, departureTime, startStopIndex };
+      data.courses = [...base.slice(0, target + 1), resumed, ...base.slice(target + 1 + existing)];
+      }
     }
     if (body.driverIdentifier) {
       const issue = await getIneoAssignmentIssue(body.driverIdentifier, Boolean(body.allowExpiredFimo));
