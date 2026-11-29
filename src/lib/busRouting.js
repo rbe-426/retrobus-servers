@@ -105,11 +105,35 @@ const valhallaRoute = async (points, costing, vehicle, signal) => {
     costing_options: costingOptions(costing, vehicle),
     directions_type: 'none',
   }, signal);
-  return data.trip.legs.map((leg) => ({
+  const legs = data.trip.legs.map((leg) => ({
     coords: decodePolyline6(leg.shape),
     timeS: leg.summary.time,
     km: leg.summary.length,
   }));
+  trimSpurs(legs);
+  return legs;
+};
+
+const SPUR_MAX_M = 250;
+const SAME_POINT_M = 3;
+
+// Un arrêt posé sur une impasse ou une rue latérale fait entrer puis ressortir le tracé par le même chemin :
+// on supprime cet aller-retour court (le bus s'arrête sur l'axe, pas de demi-tour).
+const trimSpurs = (legs) => {
+  for (let i = 0; i < legs.length - 1; i += 1) {
+    const a = legs[i].coords;
+    const b = legs[i + 1].coords;
+    let k = 1;
+    while (k < a.length && k < b.length && distanceMeters(a[a.length - 1 - k], b[k]) <= SAME_POINT_M) k += 1;
+    if (k < 2) continue;
+    let spurM = 0;
+    for (let j = a.length - k; j < a.length - 1; j += 1) spurM += distanceMeters(a[j], a[j + 1]);
+    if (spurM > SPUR_MAX_M || k >= a.length || k >= b.length) continue;
+    legs[i].coords = a.slice(0, a.length - k + 1);
+    legs[i + 1].coords = b.slice(k - 1);
+    legs[i].km = Math.max(0, (legs[i].km || 0) - spurM / 1000);
+    legs[i + 1].km = Math.max(0, (legs[i + 1].km || 0) - spurM / 1000);
+  }
 };
 
 const osrmRoute = async (points, signal) => {
