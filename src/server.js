@@ -4766,7 +4766,8 @@ app.get(['/ineo/missions', '/api/ineo/missions'], requireAuth, requireIneoOperat
     const status = String(req.query.status || '').toUpperCase();
     const missions = await prisma.ineoMission.findMany({
       where: status ? { status } : undefined,
-      include: { vehicle: true },
+      // Sans les images du véhicule (galerie, fonds) : la réponse dépassait 100 Mo.
+      include: { vehicle: { select: { id: true, parc: true, type: true, modele: true, marque: true, immat: true, etat: true } } },
       orderBy: [{ status: 'asc' }, { scheduledDeparture: 'asc' }],
     });
     res.json({ missions });
