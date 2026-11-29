@@ -5357,6 +5357,58 @@ app.get('/api/ineo-rbe-desktop/voice-test', async (req, res) => {
   }
 });
 
+// Flashs conducteur affichés par l'UC : mêmes règles de diffusion que la console conducteur, accusés enregistrés sous « uc:<série> ».
+app.get('/api/ineo-rbe-desktop/flashes', async (req, res) => {
+  try {
+    const serial = normalizeUcSerial(req.query?.serial);
+    if (!isValidUcSerial(serial)) return res.status(400).json({ error: 'Numéro de série UC invalide.' });
+    const identifier = `uc:${serial}`;
+    const latitude = Number(req.query.lat);
+    const longitude = Number(req.query.lng);
+    const hasPosition = req.query.lat !== undefined && req.query.lat !== '' && Number.isFinite(latitude) && Number.isFinite(longitude);
+    const inService = String(req.query.service || '') === '1';
+    const candidates = await prisma.ineoFlash.findMany({
+      where: { active: true, NOT: { acknowledgements: { some: { driverIdentifier: identifier } } } },
+      orderBy: { createdAt: 'asc' },
+      take: 20,
+    });
+    const now = Date.now();
+    const flashes = candidates.filter((flash) => {
+      if (flash.scheduleMode === 'IMMEDIATE') return true;
+      if (flash.scheduleMode === 'AT_TIME') return flash.scheduledAt && new Date(flash.scheduledAt).getTime() <= now;
+      if (flash.scheduleMode === 'ON_SERVICE_START') return inService;
+      if (flash.scheduleMode === 'AT_LOCATION') {
+        if (!hasPosition || flash.locationLat == null || flash.locationLng == null) return false;
+        return ineoFlashMetersBetween(latitude, longitude, flash.locationLat, flash.locationLng) <= (flash.radiusMeters || 200);
+      }
+      return false;
+    }).map((flash) => ({ id: flash.id, message: flash.message }));
+    res.json({ flashes });
+  } catch (error) {
+    console.error('GET /api/ineo-rbe-desktop/flashes:', error.message);
+    res.status(500).json({ error: 'Flashs indisponibles.' });
+  }
+});
+
+app.post('/api/ineo-rbe-desktop/flashes/:id/ack', async (req, res) => {
+  try {
+    const serial = normalizeUcSerial(req.query?.serial || req.body?.serial);
+    if (!isValidUcSerial(serial)) return res.status(400).json({ error: 'Numéro de série UC invalide.' });
+    const flash = await prisma.ineoFlash.findUnique({ where: { id: req.params.id } });
+    if (!flash) return res.status(404).json({ error: 'Flash introuvable' });
+    const driverIdentifier = `uc:${serial}`;
+    await prisma.ineoFlashAck.upsert({
+      where: { flashId_driverIdentifier: { flashId: flash.id, driverIdentifier } },
+      update: { acknowledgedAt: new Date(), driverName: `UC ${serial}` },
+      create: { flashId: flash.id, driverIdentifier, driverName: `UC ${serial}` },
+    });
+    res.json({ acknowledged: true });
+  } catch (error) {
+    console.error('POST /api/ineo-rbe-desktop/flashes/:id/ack:', error.message);
+    res.status(500).json({ error: 'Accusé impossible.' });
+  }
+});
+
 app.post(['/ineo/uc-devices/:serial/voice-test', '/api/ineo/uc-devices/:serial/voice-test'], requireAuth, requireIneoOperationsAccess, async (req, res) => {
   try {
     const serial = normalizeUcSerial(req.params.serial);
