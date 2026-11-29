@@ -15004,11 +15004,15 @@ app.get(['/ineo/map-tiles/:z/:x/:y.png', '/api/ineo/map-tiles/:z/:x/:y.png'], re
   const y = Number.parseInt(req.params.y, 10);
   const limit = 2 ** z;
   if (![z, x, y].every(Number.isInteger) || z < 0 || z > 18 || x < 0 || y < 0 || x >= limit || y >= limit) return res.status(400).end();
-  const key = `${z}/${x}/${y}`;
+  const satellite = req.query.style === 'satellite';
+  const key = `${satellite ? 's' : 'o'}${z}/${x}/${y}`;
   try {
     let tile = ineoTileCache.get(key);
     if (!tile) {
-      const upstream = await fetch(`https://tile.openstreetmap.org/${key}.png`, {
+      const url = satellite
+        ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`
+        : `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+      const upstream = await fetch(url, {
         headers: { 'User-Agent': 'RetroBusEssonne-IneoPlanning/1.0 (contact: retrobus-essonne.fr)' },
         signal: AbortSignal.timeout(8000),
       });
@@ -15017,7 +15021,7 @@ app.get(['/ineo/map-tiles/:z/:x/:y.png', '/api/ineo/map-tiles/:z/:x/:y.png'], re
       if (ineoTileCache.size >= 800) ineoTileCache.delete(ineoTileCache.keys().next().value);
       ineoTileCache.set(key, tile);
     }
-    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
+    res.set({ 'Content-Type': satellite ? 'image/jpeg' : 'image/png', 'Cache-Control': 'private, max-age=86400' });
     res.send(tile);
   } catch (error) {
     res.status(502).end();
