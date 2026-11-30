@@ -177,7 +177,7 @@ const trimSpurs = (legs) => {
 };
 
 // OpenRouteService (profil poids lourd, gabarit pris en compte, 50 points max) : continue_straight interdit le demi-tour aux arrêts.
-const ORS_URL = (process.env.ORS_URL || 'https://api.openrouteservice.org').replace(/\/$/, '');
+const ORS_URL = (process.env.ORS_URL || 'https://api.heigit.org/openrouteservice').replace(/\/$/, '');
 const ORS_MAX_POINTS = 50;
 
 const orsRoute = async (points, vehicle, signal) => {
@@ -282,6 +282,7 @@ export async function computeBusRoute(points, vehicle = {}, signal) {
       return summarize('bus', legs, { heavyConflicts: [], heavyChecked: false, provider: 'ors' });
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
+      if (process.env.ORS_DEBUG) console.log('ORS', error.message);
     }
   }
 
