@@ -277,14 +277,19 @@ const findHeavyConflicts = (busCoords, truckCoords) => {
 export async function computeBusRoute(points, vehicle = {}, signal) {
   if (points.length < 2) return summarize('none', []);
 
-  if (process.env.ORS_API_KEY && points.length <= ORS_MAX_POINTS) {
+  // Valhalla « bus » autorise les sites propres ; ORS (poids lourd) les ignore : il ne passe devant que si ORS_FIRST=1, sinon il sert de repli.
+  const tryOrs = async () => {
+    if (!process.env.ORS_API_KEY || points.length > ORS_MAX_POINTS) return null;
     try {
-      const legs = await orsRoute(points, vehicle, signal);
-      return summarize('bus', legs, { heavyConflicts: [], heavyChecked: false, provider: 'ors' });
+      return summarize('bus', await orsRoute(points, vehicle, signal), { heavyConflicts: [], heavyChecked: false, provider: 'ors' });
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
-      if (process.env.ORS_DEBUG) console.log('ORS', error.message);
+      return null;
     }
+  };
+  if (process.env.ORS_FIRST === '1') {
+    const viaOrs = await tryOrs();
+    if (viaOrs) return viaOrs;
   }
 
   try {
@@ -302,6 +307,8 @@ export async function computeBusRoute(points, vehicle = {}, signal) {
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
     if (isNetworkFailure(error)) {
+      const viaOrs = process.env.ORS_FIRST === '1' ? null : await tryOrs();
+      if (viaOrs) return viaOrs;
       try {
         const route = await osrmRoute(points, signal);
         return summarize('car', [route], { heavyConflicts: [] });
