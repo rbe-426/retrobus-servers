@@ -98,7 +98,26 @@ const postValhalla = async (path, body, signal) => {
 const toLocation = (point) => ({ lat: point.lat, lon: point.lng, type: 'break' });
 
 // Arrêts intermédiaires en break_through : les tronçons restent séparés mais le bus ne fait pas demi-tour sur place à l'arrêt.
+// Le serveur Valhalla public refuse plus de 10 points par requête : on découpe en fenêtres qui se recouvrent d'un arrêt,
+// pour que chaque arrêt intermédiaire reste en break_through (sinon demi-tour à l'arrêt, ce qui arrivait aux lignes de plus de 10 arrêts).
+const MAX_LOCATIONS = 10;
+
 const valhallaRoute = async (points, costing, vehicle, signal) => {
+  if (points.length <= MAX_LOCATIONS) return valhallaWindow(points, costing, vehicle, signal);
+  const legs = [];
+  let start = 0;
+  while (start < points.length - 1) {
+    const end = Math.min(start + MAX_LOCATIONS, points.length);
+    const part = await valhallaWindow(points.slice(start, end), costing, vehicle, signal);
+    if (end >= points.length) { legs.push(...part); break; }
+    // le dernier tronçon de la fenêtre est recalculé dans la suivante : on s'arrête un arrêt avant sa fin
+    legs.push(...part.slice(0, part.length - 1));
+    start = end - 2;
+  }
+  return legs;
+};
+
+const valhallaWindow = async (points, costing, vehicle, signal) => {
   const data = await postValhalla('/route', {
     locations: points.map((point, index) => ({ ...toLocation(point), type: index === 0 || index === points.length - 1 ? 'break' : 'break_through' })),
     costing,
