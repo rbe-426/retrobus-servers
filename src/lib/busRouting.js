@@ -210,11 +210,12 @@ const orsRoute = async (points, vehicle, signal) => {
   }
   const coords = feature.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
   const wayPoints = feature.properties.way_points;
-  const legs = feature.properties.segments.map((segment, index) => ({
-    coords: coords.slice(wayPoints[index], wayPoints[index + 1] + 1),
-    timeS: segment.duration,
-    km: segment.distance / 1000,
-  }));
+  const legs = wayPoints.slice(1).map((end, index) => ({ coords: coords.slice(wayPoints[index], end + 1) }));
+  legs.forEach((leg) => {
+    leg.km = leg.coords.slice(1).reduce((sum, point, i) => sum + distanceMeters(leg.coords[i], point), 0) / 1000;
+  });
+  const totalKm = legs.reduce((sum, leg) => sum + leg.km, 0) || 1;
+  legs.forEach((leg) => { leg.timeS = (feature.properties.summary.duration * leg.km) / totalKm; });
   cache.set(key, legs);
   return legs;
 };
