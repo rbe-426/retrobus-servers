@@ -176,6 +176,49 @@ const trimSpurs = (legs) => {
   }
 };
 
+// OpenRouteService (profil poids lourd, gabarit pris en compte, 50 points max) : continue_straight interdit le demi-tour aux arrêts.
+const ORS_URL = (process.env.ORS_URL || 'https://api.openrouteservice.org').replace(/\/$/, '');
+const ORS_MAX_POINTS = 50;
+
+const orsRoute = async (points, vehicle, signal) => {
+  const restrictions = {};
+  if (Number(vehicle.heightM) > 0) restrictions.height = Number(vehicle.heightM);
+  if (Number(vehicle.widthM) > 0) restrictions.width = Number(vehicle.widthM);
+  if (Number(vehicle.lengthM) > 0) restrictions.length = Number(vehicle.lengthM);
+  if (Number(vehicle.weightT) > 0) restrictions.weight = Number(vehicle.weightT);
+  const body = {
+    coordinates: points.map((point) => [point.lng, point.lat]),
+    continue_straight: true,
+    instructions: false,
+    preference: 'recommended',
+    options: { profile_params: { restrictions } },
+  };
+  const key = `ors${JSON.stringify(body)}`;
+  if (cache.has(key)) return cache.get(key);
+  const response = await fetch(`${ORS_URL}/v2/directions/driving-hgv/geojson`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: process.env.ORS_API_KEY },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const data = await response.json().catch(() => null);
+  const feature = data?.features?.[0];
+  if (!response.ok || !feature) {
+    const error = new Error(data?.error?.message || `ORS erreur ${response.status}`);
+    error.routing = true;
+    throw error;
+  }
+  const coords = feature.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+  const wayPoints = feature.properties.way_points;
+  const legs = feature.properties.segments.map((segment, index) => ({
+    coords: coords.slice(wayPoints[index], wayPoints[index + 1] + 1),
+    timeS: segment.duration,
+    km: segment.distance / 1000,
+  }));
+  cache.set(key, legs);
+  return legs;
+};
+
 const osrmRoute = async (points, signal) => {
   const coordinates = points.map((point) => `${point.lng},${point.lat}`).join(';');
   const response = await fetch(`${OSRM_URL}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`, { signal });
@@ -232,6 +275,15 @@ const findHeavyConflicts = (busCoords, truckCoords) => {
 
 export async function computeBusRoute(points, vehicle = {}, signal) {
   if (points.length < 2) return summarize('none', []);
+
+  if (process.env.ORS_API_KEY && points.length <= ORS_MAX_POINTS) {
+    try {
+      const legs = await orsRoute(points, vehicle, signal);
+      return summarize('bus', legs, { heavyConflicts: [], heavyChecked: false, provider: 'ors' });
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+    }
+  }
 
   try {
     const legs = await valhallaRoute(points, 'bus', vehicle, signal);
