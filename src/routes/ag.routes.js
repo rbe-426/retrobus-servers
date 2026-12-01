@@ -122,7 +122,7 @@ export function createAgModule({ prisma, requireAuth, isPresident }) {
 
   const amendmentInclude = {
     document: { select: { title: true } },
-    article: { select: { label: true } },
+    article: { select: { label: true, body: true } },
     polls: { include: { votes: true }, orderBy: { createdAt: 'desc' } }
   };
 
@@ -396,6 +396,7 @@ export function createAgModule({ prisma, requireAuth, isPresident }) {
         amendments: rows.map((row) => ({
           ...publicAmendment(row, row.polls[0]),
           createdAt: row.createdAt,
+          articleBody: row.article?.body || '',
           pollId: row.polls[0]?.id || null,
           pollStatus: row.polls[0]?.status || null
         }))
@@ -433,6 +434,37 @@ export function createAgModule({ prisma, requireAuth, isPresident }) {
     }
   });
 
+  // Déclaration de recevabilité : reste secrète (statut non final, jamais exposé aux adhérents) jusqu'au vote.
+  router.post('/amendments/:id/declare', requirePresident, async (req, res) => {
+    try {
+      const admissible = req.body?.admissible === true;
+      const note = String(req.body?.note || '').trim() || null;
+      const amendment = await prisma.agAmendment.findUnique({ where: { id: req.params.id } });
+      if (!amendment) return res.status(404).json({ error: 'Amendement introuvable.' });
+      if (!['SUBMITTED', 'ADMISSIBLE'].includes(amendment.status)) return res.status(409).json({ error: 'Amendement déjà traité.' });
+      if (admissible) {
+        await prisma.agAmendment.update({
+          where: { id: amendment.id },
+          data: { status: 'ADMISSIBLE', rejectionKind: null, rejectionNote: note }
+        });
+        return res.json({ ok: true });
+      }
+      const kind = String(req.body?.kind || '').toUpperCase();
+      if (!REJECTION_KINDS.includes(kind)) return res.status(400).json({ error: 'Motif d\'irrecevabilité invalide.' });
+      await prisma.$transaction([
+        prisma.agPoll.deleteMany({ where: { amendmentId: amendment.id, status: 'DRAFT' } }),
+        prisma.agAmendment.update({
+          where: { id: amendment.id },
+          data: { status: 'REJECTED', rejectionKind: kind, rejectionNote: note, decidedAt: new Date(), published: req.body?.publish === true }
+        })
+      ]);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('❌ AG amendment declare:', error.message);
+      res.status(500).json({ error: 'Erreur serveur' });
+    }
+  });
+
   // Publication (ou retrait) de la décision d'instruction : brouillon tant que non publiée.
   router.post('/amendments/:id/publish', requirePresident, async (req, res) => {
     try {
@@ -466,7 +498,7 @@ export function createAgModule({ prisma, requireAuth, isPresident }) {
       if (!session) return res.status(409).json({ error: 'Aucune session AG en cours.' });
       const amendment = await prisma.agAmendment.findUnique({ where: { id: req.params.id }, include: { article: true, document: true } });
       if (!amendment) return res.status(404).json({ error: 'Amendement introuvable.' });
-      if (amendment.status !== 'SUBMITTED') return res.status(409).json({ error: 'Amendement déjà traité.' });
+      if (amendment.status !== 'ADMISSIBLE') return res.status(409).json({ error: 'L\'amendement doit d\'abord être déclaré recevable.' });
       const position = await prisma.agPoll.count({ where: { sessionId: session.id } });
       const [, poll] = await prisma.$transaction([
         prisma.agAmendment.update({ where: { id: amendment.id }, data: { status: 'VOTE' } }),
