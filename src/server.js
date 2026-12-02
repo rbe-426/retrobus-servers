@@ -4214,18 +4214,24 @@ app.post(['/mobile/vehicles/:parc/usages','/api/mobile/vehicles/:parc/usages'], 
 app.post(['/mobile/vehicles/:parc/usages/:id/end','/api/mobile/vehicles/:parc/usages/:id/end'], requireMobileVehicleAccess, async (req, res) => {
   try {
     const { endedAt, participants, note, ...extra } = req.body;
+    const usageId = parseInt(req.params.id);
+    const existing = await prisma.Usage.findUnique({ where: { id: usageId } });
+    let prev = {};
+    try { prev = JSON.parse(existing?.note || '{}') || {}; } catch { prev = { rawNote: existing?.note || '' }; }
+    const hasExtra = Object.keys(extra).length > 0;
     const metadata = {
-      participants: participants || null,
-      rawNote: note || '',
-      extra
+      ...prev,
+      participants: participants || prev.participants || null,
+      rawNote: [prev.rawNote, note].filter(Boolean).join('\n'),
+      extra: { ...(prev.extra || {}), ...extra }
     };
 
     const usage = await prisma.Usage.update({
-      where: { id: parseInt(req.params.id) },
+      where: { id: usageId },
       data: {
         endedAt: endedAt ? new Date(endedAt) : new Date(),
         participants: participants || undefined,
-        note: note ? JSON.stringify(metadata) : undefined
+        note: (note || hasExtra) ? JSON.stringify(metadata) : undefined
       }
     });
     res.json(usage);
@@ -4250,13 +4256,14 @@ app.get(['/mobile/vehicles/:parc/reports','/api/mobile/vehicles/:parc/reports'],
 
 app.post(['/mobile/vehicles/:parc/reports','/api/mobile/vehicles/:parc/reports'], requireMobileVehicleAccess, async (req, res) => {
   try {
-    const { description, usageId, filesMeta } = req.body || {};
+    const { description, usageId, filesMeta, meta } = req.body || {};
+    const stored = meta && typeof meta === 'object' ? meta : filesMeta;
     const report = await prisma.Report.create({
       data: {
         parc: req.params.parc,
         usageId: usageId ? Number(usageId) : null,
         description: description || null,
-        filesMeta: filesMeta ? JSON.stringify(filesMeta) : null,
+        filesMeta: stored ? JSON.stringify(stored) : null,
         updatedAt: new Date()
       }
     });
@@ -4264,6 +4271,31 @@ app.post(['/mobile/vehicles/:parc/reports','/api/mobile/vehicles/:parc/reports']
   } catch (e) {
     console.error('❌ POST /mobile/vehicles/:parc/reports error:', e.message);
     res.status(500).json({ error: 'Failed to create report' });
+  }
+});
+
+// Suivi d'une anomalie : ouverte -> en cours -> résolue (historique conservé dans filesMeta).
+app.patch(['/mobile/vehicles/:parc/reports/:id','/api/mobile/vehicles/:parc/reports/:id'], requireMobileVehicleAccess, async (req, res) => {
+  try {
+    const STATUSES = ['OUVERTE', 'EN_COURS', 'RESOLUE'];
+    const status = String(req.body?.status || '').toUpperCase();
+    if (!STATUSES.includes(status)) return res.status(400).json({ error: 'Statut invalide' });
+    const report = await prisma.Report.findFirst({ where: { id: Number(req.params.id), parc: req.params.parc } });
+    if (!report) return res.status(404).json({ error: 'Rapport introuvable' });
+    let meta = {};
+    try { meta = report.filesMeta ? JSON.parse(report.filesMeta) : {}; } catch { meta = {}; }
+    if (Array.isArray(meta)) meta = { files: meta };
+    const history = Array.isArray(meta.history) ? meta.history : [];
+    history.push({ status, note: String(req.body?.note || '').slice(0, 500), by: String(req.body?.by || '').slice(0, 120), at: new Date().toISOString() });
+    meta = { ...meta, status, history };
+    const updated = await prisma.Report.update({
+      where: { id: report.id },
+      data: { filesMeta: JSON.stringify(meta), updatedAt: new Date() }
+    });
+    res.json(updated);
+  } catch (e) {
+    console.error('❌ PATCH /mobile/vehicles/:parc/reports/:id error:', e.message);
+    res.status(500).json({ error: 'Failed to update report' });
   }
 });
 
