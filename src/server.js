@@ -1044,6 +1044,8 @@ app.use(agModule.lockMiddleware);
 
 const requireMobileVehicleAccess = async (req, res, next) => {
   if (req.user) return next();
+  // Pointage et signalements : compte connecté obligatoire (le QR code ne donne qu'un accès en lecture)
+  if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(401).json({ error: 'Connexion requise' });
 
   const matricule = String(req.headers['x-user-matricule'] || '').trim();
   const qrToken = String(req.headers['x-qr-token'] || '').trim();
