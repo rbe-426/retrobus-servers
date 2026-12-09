@@ -2832,6 +2832,36 @@ app.get('/site-config', (req, res) => {
   });
 });
 
+// Mode maintenance du site externe
+const SITE_MAINTENANCE_ID = 'site';
+
+app.get('/public/site-maintenance', async (req, res) => {
+  try {
+    const row = await prisma.siteMaintenance.findUnique({ where: { id: SITE_MAINTENANCE_ID } });
+    res.json({ enabled: row?.enabled ?? false, message: row?.message ?? null });
+  } catch (e) {
+    console.error('❌ GET /public/site-maintenance error:', e.message);
+    res.json({ enabled: false, message: null });
+  }
+});
+
+app.put('/api/site-maintenance', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const enabled = req.body?.enabled === true;
+    const message = typeof req.body?.message === 'string' && req.body.message.trim() ? req.body.message.trim() : null;
+    const updatedBy = req.user?.email || req.user?.id || null;
+    const row = await prisma.siteMaintenance.upsert({
+      where: { id: SITE_MAINTENANCE_ID },
+      create: { id: SITE_MAINTENANCE_ID, enabled, message, updatedBy },
+      update: { enabled, message, updatedBy }
+    });
+    res.json({ enabled: row.enabled, message: row.message });
+  } catch (e) {
+    console.error('❌ PUT /api/site-maintenance error:', e.message);
+    res.status(500).json({ error: 'Failed to update maintenance mode', details: e.message });
+  }
+});
+
 // Public events endpoint
 app.get('/public/events', async (req, res) => {
   try {

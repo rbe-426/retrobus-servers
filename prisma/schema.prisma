@@ -2979,3 +2979,12 @@ model AgVote {
 
   @@unique([pollId, userId])
 }
+
+// Mode maintenance du site externe (une seule ligne, id = "site").
+model SiteMaintenance {
+  id        String   @id @default("site")
+  enabled   Boolean  @default(false)
+  message   String?
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
