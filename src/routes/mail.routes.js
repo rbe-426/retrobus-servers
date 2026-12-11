@@ -554,7 +554,7 @@ router.get('/unread-count', requireAuth, async (req, res) => {
 /**
  * GET /api/mail/list
  * Lister les emails
- * Query params: folder (default: INBOX), limit (default: 50), offset (default: 0)
+ * Query params: folder (INBOX), limit (50), offset (0), q, filter (all/unread/starred/attachments)
  */
 router.get('/list', requireAuth, async (req, res) => {
   try {
