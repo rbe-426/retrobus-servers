@@ -38,6 +38,32 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 - Vehicles: `GET /api/vehicles`, usages, maintenance, service schedule
 - Finance: stats, bank balance, transactions, scheduled-expenses, expense-reports
 
+## Vehicle fuel readings
+
+Apply `prisma migrate deploy` and regenerate the client with `prisma generate`
+before restarting the API. Migration `20261211180000_add_vehicle_fuel_reading`
+adds the nullable reading date and mileage; existing fuel levels are retained.
+
+`PUT /api/vehicles/:parc/fuel` (also `/vehicles/:parc/fuel`) accepts
+`fuel` (0-100 percent), `mileage` (non-negative odometer reading), and
+`fuelRecordedAt` (`YYYY-MM-DD`). It updates only the fuel reading and odometer,
+never `caracteristiques`. The vehicle list returns the saved level, reading
+date and `fuelMileage`. Technical characteristics remain editable in the
+dedicated vehicle page, not in the RetroBus fuel dialog.
+
+Quote preparation stores an independent fuel snapshot in `pricingData.trip`.
+Capacity (L), consumption (L/100 km), starting percentage and the complete
+distance including the depot return determine the forecast. The minimum
+arrival reserve is 25% of capacity:
+
+- consumption = distance * consumption per 100 km / 100;
+- top-up = max(0, consumption + capacity / 4 - available fuel);
+- if the top-up exceeds free tank capacity, refuelling en route is required.
+
+The quote never changes the vehicle's recorded fuel. Changing vehicles clears
+capacity and consumption so another vehicle's assumptions are not reused.
+Missing readings are not treated as empty tanks.
+
 ## Notes
 
 - Data is stored in-memory for now; persistence will be added via Prisma.
