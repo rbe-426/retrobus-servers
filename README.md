@@ -66,6 +66,11 @@ Missing readings are not treated as empty tanks.
 
 ## Notes
 
+- In vehicle administration, an insurance PDF without validity dates is shown
+  as incomplete, not missing. Dates must be entered separately; they are not
+  extracted from the PDF. The saved attachment remains downloadable, and the
+  summary refreshes after saving without changing the selected tab.
+
 - Data is stored in-memory for now; persistence will be added via Prisma.
 - Uploads saved under `uploads/` are served via `GET /uploads/<filename>`.
 - CORS whitelist includes production and local dev origins.
