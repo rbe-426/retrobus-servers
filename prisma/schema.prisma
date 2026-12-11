@@ -808,6 +808,8 @@ model Vehicle {
   isPublic                 Boolean                    @default(false)
   fuel                     Float?
   mileage                  Float?
+  fuelMileage              Float?
+  fuelRecordedAt           DateTime?
   ctAppointmentDate        DateTime?
   Event                    Event[]
   Report                   Report[]

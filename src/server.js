@@ -18,6 +18,7 @@ import {
 } from './lib/passwordUtils.js';
 import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
+import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
 import { 
   generateCSRFToken, 
   csrfProtection, 
@@ -4039,6 +4040,22 @@ app.get(['/retromail/:filename.pdf'], requireAuth, (req, res) => {
 //   }
 // });
 // ⛔ FIN ENDPOINTS DÉPLACÉS
+
+app.put(['/vehicles/:parc/fuel', '/api/vehicles/:parc/fuel'], requireAuth, async (req, res) => {
+  try {
+    const vehicle = await prisma.vehicle.update({
+      where: { parc: req.params.parc },
+      data: vehicleFuelInput(req.body || {}),
+      select: { parc: true, fuel: true, mileage: true, fuelMileage: true, fuelRecordedAt: true }
+    });
+    res.json({ vehicle });
+  } catch (error) {
+    if (error instanceof FuelInputError) return res.status(400).json({ error: error.message });
+    if (error?.code === 'P2025') return res.status(404).json({ error: 'Véhicule introuvable' });
+    console.error('Erreur enregistrement gasoil:', error.message);
+    res.status(500).json({ error: 'Impossible d’enregistrer le relevé de gasoil' });
+  }
+});
 
 app.put(['/vehicles/:parc','/api/vehicles/:parc'], requireAuth, async (req, res) => {
   try {
@@ -10392,6 +10409,11 @@ app.get(['/vehicles', '/api/vehicles'], requireAuth, async (req, res) => {
           etat: true,
           miseEnCirculation: true,
           thumbnailImage: true,
+          caracteristiques: true,
+          fuel: true,
+          mileage: true,
+          fuelMileage: true,
+          fuelRecordedAt: true,
         },
       });
 
