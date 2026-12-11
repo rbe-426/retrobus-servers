@@ -17,6 +17,7 @@ import {
   validatePasswordStrength 
 } from './lib/passwordUtils.js';
 import { createTokenPair, verifyToken } from './lib/tokenService.js';
+import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { 
   generateCSRFToken, 
   csrfProtection, 
@@ -6721,7 +6722,7 @@ app.post(['/ineo/driver/flashes/:id/ack', '/api/ineo/driver/flashes/:id/ack'], r
   }
 });
 
-// Maintenance - PRISMA avec fallback
+// Maintenance - PRISMA
 app.get(['/vehicles/:parc/maintenance','/api/vehicles/:parc/maintenance'], requireAuth, async (req, res) => {
   try {
     const maintenance = await prisma.vehicle_maintenance.findMany({
@@ -6731,12 +6732,13 @@ app.get(['/vehicles/:parc/maintenance','/api/vehicles/:parc/maintenance'], requi
     res.json(maintenance);
   } catch (e) {
     console.error('Erreur GET maintenance (Prisma):', e.message);
-    res.json([]);
+    res.status(500).json({ error: "Impossible de charger les entretiens" });
   }
 });
 
 app.post(['/vehicles/:parc/maintenance','/api/vehicles/:parc/maintenance'], requireAuth, async (req, res) => {
   try {
+    const data = maintenanceInput(req.body || {});
     console.log('📝 POST /vehicles/:parc/maintenance - Body:', JSON.stringify(req.body, null, 2));
     
     // Get vehicle by parc code
@@ -6752,24 +6754,20 @@ app.post(['/vehicles/:parc/maintenance','/api/vehicles/:parc/maintenance'], requ
       data: {
         id: Math.random().toString(36).substr(2, 9),
         vehicleId: vehicle.id,
-        type: req.body?.type || 'other',
-        description: req.body?.description || '',
-        cost: req.body?.cost ? parseFloat(req.body.cost) : 0,
-        status: req.body?.status || 'completed',
-        date: req.body?.date ? new Date(req.body.date) : new Date(),
-        updatedAt: new Date()
+        ...data
       }
     });
     console.log('✅ Maintenance créée:', item.id);
     res.status(201).json(item);
   } catch (e) {
+    if (e instanceof MaintenanceInputError) return res.status(400).json({ error: e.message });
     console.error('❌ Erreur POST maintenance (Prisma):', e.message);
     console.error('Stack:', e.stack);
     res.status(500).json({ error: 'Database error', details: e.message });
   }
 });
 
-// Service schedule - PRISMA avec fallback
+// Service schedule - PRISMA
 app.get(['/vehicles/:parc/service-schedule','/api/vehicles/:parc/service-schedule'], requireAuth, async (req, res) => {
   try {
     // Get vehicle by parc code
@@ -6783,12 +6781,13 @@ app.get(['/vehicles/:parc/service-schedule','/api/vehicles/:parc/service-schedul
     res.json(schedule);
   } catch (e) {
     console.error('Erreur GET service-schedule (Prisma):', e.message);
-    res.json([]);
+    res.status(500).json({ error: "Impossible de charger le planning d'entretien" });
   }
 });
 
 app.post(['/vehicles/:parc/service-schedule','/api/vehicles/:parc/service-schedule'], requireAuth, async (req, res) => {
   try {
+    const data = serviceScheduleInput(req.body || {});
     // Get vehicle by parc code
     const vehicle = await prisma.vehicle.findUnique({ where: { parc: req.params.parc } });
     if (!vehicle) return res.status(404).json({ error: 'Vehicle not found' });
@@ -6797,23 +6796,19 @@ app.post(['/vehicles/:parc/service-schedule','/api/vehicles/:parc/service-schedu
       data: {
         id: Math.random().toString(36).substr(2, 9),
         vehicleId: vehicle.id,
-        serviceType: req.body?.serviceType || 'other',
-        description: req.body?.description || '',
-        frequency: req.body?.frequency || 'yearly',
-        priority: req.body?.priority || 'medium',
-        status: req.body?.status || 'pending',
-        plannedDate: req.body?.plannedDate ? new Date(req.body.plannedDate) : new Date()
+        ...data
       }
     });
     console.log('✅ Service schedule créé:', item.id);
     res.status(201).json(item);
   } catch (e) {
+    if (e instanceof MaintenanceInputError) return res.status(400).json({ error: e.message });
     console.error('Erreur POST service-schedule (Prisma):', e.message);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
-// Maintenance summary - PRISMA avec fallback
+// Maintenance summary - PRISMA
 app.get(['/vehicles/:parc/maintenance-summary','/api/vehicles/:parc/maintenance-summary'], requireAuth, async (req, res) => {
   try {
     const parc = req.params.parc;
@@ -6832,7 +6827,7 @@ app.get(['/vehicles/:parc/maintenance-summary','/api/vehicles/:parc/maintenance-
     res.json({ totalCost, maintenanceCount, overdueTasks, pendingTasks });
   } catch (e) {
     console.error('Erreur maintenance-summary (Prisma):', e.message);
-    res.json({ totalCost: 0, maintenanceCount: 0, overdueTasks: 0, pendingTasks: 0 });
+    res.status(500).json({ error: "Impossible de charger le bilan d'entretien" });
   }
 });
 
