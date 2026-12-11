@@ -7140,18 +7140,28 @@ app.get(['/vehicles/:parc/cg','/api/vehicles/:parc/cg'], requireAuth, (req, res)
 
 app.post(['/vehicles/:parc/cg','/api/vehicles/:parc/cg'], requireAuth, (req, res) => {
   const parc = req.params.parc;
-  const { type, documentPath, notes } = req.body; // type: 'old' | 'new'
+  const { type, documentPath, notes, oldCGPath, newCGPath } = req.body || {};
+  if (documentPath !== undefined && !['old', 'new'].includes(type)) {
+    return res.status(400).json({ error: 'Type de carte grise invalide' });
+  }
+  const oldDocument = type === 'old' ? documentPath : oldCGPath;
+  const newDocument = type === 'new' ? documentPath : newCGPath;
+  if ([oldDocument, newDocument].some(value => value !== undefined && (typeof value !== 'string' || !value.trim()))) {
+    return res.status(400).json({ error: 'Document de carte grise vide ou invalide' });
+  }
   let cg = state.vehicleCarteGrise.find(c => c.parc === parc);
+  if (!cg && !oldDocument && !newDocument) {
+    return res.status(400).json({ error: 'Sélectionnez un PDF de carte grise' });
+  }
   
   if (!cg) {
     cg = { id: uid(), parc, oldCGPath: null, newCGPath: null, oldCGBarred: false, dateImport: new Date().toISOString(), notes: notes || '' };
     state.vehicleCarteGrise.push(cg);
   }
   
-  if (type === 'old') {
-    cg.oldCGPath = documentPath;
-  } else if (type === 'new') {
-    cg.newCGPath = documentPath;
+  if (oldDocument !== undefined) cg.oldCGPath = oldDocument;
+  if (newDocument !== undefined) {
+    cg.newCGPath = newDocument;
     cg.dateImport = new Date().toISOString();
   }
   
@@ -7380,7 +7390,9 @@ app.get(['/vehicles/:parc/certificat-cession','/api/vehicles/:parc/certificat-ce
     const cert = await prisma.vehicleCessionCertificate.findUnique({
       where: { parc }
     });
-    res.json(cert || { parc, certificatePath: null, dateImport: null, notes: '', imported: false });
+    res.json(cert
+      ? { ...cert, imported: Boolean(cert.imported && (cert.certificatePath || cert.certificateUrl)) }
+      : { parc, certificatePath: null, dateImport: null, notes: '', imported: false });
   } catch (e) {
     console.error('Erreur lecture cession:', e);
     res.status(500).json({ error: e.message });
@@ -7390,17 +7402,20 @@ app.get(['/vehicles/:parc/certificat-cession','/api/vehicles/:parc/certificat-ce
 app.post(['/vehicles/:parc/certificat-cession','/api/vehicles/:parc/certificat-cession'], requireAuth, async (req, res) => {
   try {
     const parc = req.params.parc;
+    const { notes } = req.body || {};
+    const certificatePath = req.body?.certificatePath ?? req.body?.certificatPath;
+    if (typeof certificatePath !== 'string' || !certificatePath.trim()) {
+      return res.status(400).json({ error: 'Le PDF du certificat de cession est requis' });
+    }
     
     // Vérifier si déjà importé
     const existing = await prisma.vehicleCessionCertificate.findUnique({
       where: { parc }
     });
     
-    if (existing && existing.imported) {
+    if (existing?.imported && (existing.certificatePath || existing.certificateUrl)) {
       return res.status(400).json({ error: 'Certificate already imported for this vehicle' });
     }
-    
-    const { certificatePath, notes } = req.body;
     
     const cert = await prisma.vehicleCessionCertificate.upsert({
       where: { parc },
