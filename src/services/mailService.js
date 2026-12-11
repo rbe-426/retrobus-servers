@@ -7,6 +7,7 @@ import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
 import { simpleParser } from 'mailparser';
 import { encryptSensitiveData, decryptSensitiveData } from '../security.js';
+import { findMatchingMailUids, hasMailAttachments } from './mailFilters.js';
 
 // Configuration Infomaniak
 const IMAP_CONFIG = {
@@ -258,7 +259,7 @@ export function getSessionUserIdByEmail(email) {
  * @param {number} limit - Nombre max d'emails à récupérer
  * @param {number} offset - Nombre de messages récents à ignorer
  */
-export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 0, query = '') {
+export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 0, query = '', filter = 'all') {
   const session = getMailSession(userId);
   
   const client = new ImapFlow({
@@ -296,11 +297,8 @@ export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 
       let total = messageCount;
       let hasMore;
 
-      if (searchText) {
-        const matches = await client.search({
-          or: [{ subject: searchText }, { from: searchText }, { to: searchText }, { body: searchText }]
-        }, { uid: true });
-        matches.sort((a, b) => b - a);
+      if (searchText || filter !== 'all') {
+        const matches = await findMatchingMailUids(client, searchText, filter);
         total = matches.length;
         const pageUids = matches.slice(safeOffset, safeOffset + safeLimit);
         if (pageUids.length === 0) return { emails: [], total, hasMore: false };
@@ -338,7 +336,7 @@ export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 
           date: msg.envelope.date,
           read: msg.flags.has('\\Seen'), // True si marqué comme lu
           flagged: msg.flags.has('\\Flagged'),
-          hasAttachments: JSON.stringify(msg.bodyStructure || {}).includes('"disposition":"attachment"'),
+          hasAttachments: hasMailAttachments(msg.bodyStructure),
           flags: Array.from(msg.flags)
         });
       }

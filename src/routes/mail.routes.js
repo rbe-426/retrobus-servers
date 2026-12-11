@@ -20,6 +20,7 @@ import {
 } from '../services/mailService.js';
 import { changeInfomaniakMailboxPassword, getInfomaniakMailboxInfo } from '../services/infomaniakMailAdminService.js';
 import { setNoreplyUserId, sendRetromailPasswordResetEmail } from '../services/notificationService.js';
+import { MAIL_FILTERS } from '../services/mailFilters.js';
 
 const router = express.Router();
 const prisma = new PrismaClient();
@@ -562,6 +563,10 @@ router.get('/list', requireAuth, async (req, res) => {
     const limit = parseInt(req.query.limit) || 50;
     const offset = parseInt(req.query.offset) || 0;
     const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const filter = req.query.filter || 'all';
+    if (!MAIL_FILTERS.includes(filter)) {
+      return res.status(400).json({ error: 'Filtre email invalide', success: false });
+    }
 
     if (!hasMailSession(userId)) {
       return res.status(401).json({ 
@@ -570,7 +575,7 @@ router.get('/list', requireAuth, async (req, res) => {
       });
     }
 
-    const result = await listEmails(userId, folder, limit, offset, q);
+    const result = await listEmails(userId, folder, limit, offset, q, filter);
 
     res.json({
       success: true,
