@@ -20,6 +20,8 @@ import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
 import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
+import { museumTeamDirectory } from './lib/museumTeam.js';
+import { museumPlanningReplacements, validMuseumPlanningCopy } from './lib/museumPlanning.js';
 import { 
   generateCSRFToken, 
   csrfProtection, 
@@ -2081,6 +2083,20 @@ const museumWorkspaceSections = new Set([
   'visitors', 'reservations', 'tickets', 'shop-items', 'reductions', 'exonerations', 'museum-finance', 'layout',
 ]);
 
+app.get('/api/museum/team', requireAuth, async (_req, res) => {
+  try {
+    const [members, users, settings] = await Promise.all([
+      prisma.members.findMany({ select: { id: true, firstName: true, lastName: true, email: true, phone: true, role: true } }),
+      prisma.site_users.findMany({ select: { id: true, firstName: true, lastName: true, email: true, linkedMemberId: true, role: true } }),
+      prisma.museumWorkspaceRecord.findMany({ where: { section: 'staff' }, orderBy: { updatedAt: 'desc' } })
+    ]);
+    res.json(museumTeamDirectory(members, users, settings));
+  } catch (error) {
+    console.error('❌ Synchronisation équipe Musée:', error.message);
+    res.status(500).json({ error: 'Impossible de synchroniser les adhérents et bénévoles du Musée.' });
+  }
+});
+
 const requireMuseumWorkspaceSection = (req, res, next) => {
   if (!museumWorkspaceSections.has(req.params.section)) {
     return res.status(404).json({ error: 'Section Musée introuvable' });
@@ -2147,26 +2163,39 @@ app.delete('/api/museum/workspace/:section/:id', requireAuth, requireMuseumWorks
 });
 
 app.post('/api/museum/workspace/planning/copies', requireAuth, async (req, res) => {
-  const { requestId, records } = req.body || {};
+  const { requestId, records, mode = 'append' } = req.body || {};
   if (typeof requestId !== 'string' || !/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(requestId) ||
-      !Array.isArray(records) || !records.length ||
-      records.some(data => !data || typeof data !== 'object' || Array.isArray(data) || data.recurring !== false || !data.date)) {
+      !['append', 'replace'].includes(mode) || !Array.isArray(records) || !records.length ||
+      records.some(data => !validMuseumPlanningCopy(data))) {
     return res.status(400).json({ error: 'Copies de planning invalides.' });
   }
   try {
     const saved = await prisma.$transaction(async db => {
-      const result = [];
-      for (const [index, data] of records.entries()) {
-        const id = `${requestId}-${index}`;
-        const existing = await db.museumWorkspaceRecord.findUnique({ where: { id } });
-        if (existing && existing.section !== 'planning') {
-          throw Object.assign(new Error('Identifiant de copie déjà utilisé.'), { status: 409 });
-        }
-        result.push(existing || await db.museumWorkspaceRecord.create({ data: { id, section: 'planning', data } }));
+      const previous = await Promise.all(records.map((_, index) => db.museumWorkspaceRecord.findUnique({ where: { id: `${requestId}-${index}` } })));
+      if (previous.some(Boolean) && !previous.every(record => record?.section === 'planning')) {
+        throw Object.assign(new Error('Copie précédente incomplète ou identifiant déjà utilisé.'), { status: 409 });
       }
-      return result;
+      let result = previous;
+      if (!previous.some(Boolean)) {
+        if (mode === 'replace') {
+          const existing = await db.museumWorkspaceRecord.findMany({ where: { section: 'planning' } });
+          for (const change of museumPlanningReplacements(existing, records)) {
+            if (change.remove) await db.museumWorkspaceRecord.delete({ where: { id: change.id } });
+            else await db.museumWorkspaceRecord.update({ where: { id: change.id }, data: { data: change.data } });
+          }
+        }
+        result = [];
+        for (const [index, data] of records.entries()) {
+          result.push(await db.museumWorkspaceRecord.create({ data: { id: `${requestId}-${index}`, section: 'planning', data } }));
+        }
+      }
+      const planning = await db.museumWorkspaceRecord.findMany({ where: { section: 'planning' }, orderBy: { updatedAt: 'desc' } });
+      return { records: result, planning };
     }, { isolationLevel: 'Serializable', maxWait: 15000, timeout: 30000 });
-    res.json({ records: saved.map(record => ({ ...record.data, id: record.id })) });
+    res.json({
+      records: saved.records.map(record => ({ ...record.data, id: record.id })),
+      planning: saved.planning.map(record => ({ ...record.data, id: record.id }))
+    });
   } catch (error) {
     console.error('❌ Copie planning Musée:', error.message);
     const conflict = error.status === 409 || error.code === 'P2034';

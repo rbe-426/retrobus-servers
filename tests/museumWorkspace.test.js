@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
+import { museumTeamDirectory } from '../src/lib/museumTeam.js';
 
 const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const start = server.indexOf('const museumWorkspaceSections =');
 const end = server.indexOf('// Routes RétroMail', start);
 assert.ok(start >= 0 && end > start);
 
-function harness({ failCreateAt } = {}) {
+function harness({ failCreateAt, members = [], users = [], teamFailure = false } = {}) {
   let createCount = 0;
   const records = new Map([
     ['reservation-db-id', { id: 'reservation-db-id', section: 'reservations', data: { id: 6, nom: 'Test', paiementEffectue: false } }]
@@ -18,6 +19,11 @@ function harness({ failCreateAt } = {}) {
     method, (path, ...callbacks) => handlers.set(`${method} ${path}`, callbacks)
   ]));
   const prisma = {
+    members: { findMany: async () => {
+      if (teamFailure) throw new Error('Simulated directory failure');
+      return members;
+    } },
+    site_users: { findMany: async () => users },
     $transaction: async callback => {
       const before = new Map(records);
       try { return await callback(prisma); }
@@ -48,7 +54,7 @@ function harness({ failCreateAt } = {}) {
       delete: async ({ where }) => records.delete(where.id)
     }
   };
-  vm.runInNewContext(server.slice(start, end), { app, prisma, requireAuth(_req, _res, next) { next(); }, console });
+  vm.runInNewContext(server.slice(start, end), { app, prisma, museumTeamDirectory, requireAuth(_req, _res, next) { next(); }, console });
   return {
     records,
     request: async (method, { section = 'reservations', id, data, path: routePath, body } = {}) => {
@@ -153,4 +159,46 @@ test('planning labels retain their color and identity after saving and reloading
   assert.equal(listed.payload.records[0].nom, 'Maintenance');
   assert.equal(listed.payload.records[0].color, '#16a34a');
   assert.equal((await api.request('get', { section: 'unknown-section' })).status, 404);
+});
+
+test('museum team uses directory identities, includes volunteers and hides unlinked legacy staff without deleting them', async () => {
+  const members = [{ id: 'm1', firstName: 'Camille', lastName: 'Test', email: 'member@example.invalid', phone: '0100000000', role: 'MEMBER' }];
+  const users = [
+    { id: 'u1', firstName: 'Old', lastName: 'Identity', email: 'old@example.invalid', linkedMemberId: 'm1', role: 'VOLUNTEER' },
+    { id: 'u2', firstName: 'Duplicate', lastName: 'Email', email: 'MEMBER@example.invalid', role: 'VOLUNTEER' },
+    { id: 'u3', firstName: 'Alex', lastName: 'Volunteer', email: 'volunteer@example.invalid', role: 'Bénévole' },
+    { id: 'u4', firstName: 'External', lastName: 'Account', email: 'other@example.invalid', role: 'MEMBER' }
+  ];
+  const api = harness({ members, users });
+  api.records.set('linked', { id: 'linked', section: 'staff', data: { memberId: 'm1', nom: 'Stale name', tel: 'obsolete', role: 'Guide', competences: ['Accueil'], disponibilite: 'Samedi' } });
+  api.records.set('demo', { id: 'demo', section: 'staff', data: { nom: 'Fictional', competences: [] } });
+  const response = await api.request('get', { path: '/api/museum/team' });
+  assert.equal(response.status, 200);
+  assert.equal(response.payload.records.length, 2);
+  assert.equal(response.payload.unlinkedCount, 1);
+  const member = response.payload.records.find(person => person.memberId === 'm1');
+  assert.equal(member.nom, 'Camille Test');
+  assert.equal(member.tel, '0100000000');
+  assert.equal(member.role, 'Guide');
+  assert.equal(member.settingsId, 'linked');
+  assert.equal(response.payload.records.find(person => person.userId === 'u3').source, 'Bénévole');
+  assert.equal(api.records.has('demo'), true);
+  members[0].firstName = 'Renamed';
+  members[0].phone = '0200000000';
+  const refreshed = await api.request('get', { path: '/api/museum/team' });
+  const updated = refreshed.payload.records.find(person => person.id === member.id);
+  assert.equal(updated.nom, 'Renamed Test');
+  assert.equal(updated.tel, '0200000000');
+  assert.deepEqual(updated.competences, ['Accueil']);
+});
+
+test('empty team does not create demo staff and directory failure is not an empty success', async () => {
+  const api = harness();
+  const empty = await api.request('get', { path: '/api/museum/team' });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.payload.records.length, 0);
+  assert.equal(api.records.size, 1);
+  const failed = await harness({ teamFailure: true }).request('get', { path: '/api/museum/team' });
+  assert.equal(failed.status, 500);
+  assert.match(failed.payload.error, /synchroniser/);
 });

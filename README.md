@@ -66,6 +66,14 @@ Missing readings are not treated as empty tanks.
 
 ## Notes
 
+- Museum team (`GET /api/museum/team`) is derived from the members directory
+  and volunteer access accounts. Linked accounts (or matching emails) are shown
+  only once. Names and contact details always come from the directory; only
+  museum roles, skills and availability remain in workspace `staff` records,
+  linked by `memberId` or `userId`. Unlinked legacy/demo records are retained
+  but not displayed, and no demo staff is seeded. The team refreshes on opening
+  the museum and with "Synchroniser l'annuaire"; failures are visible with retry.
+
 - Museum planning is a dated weekly person/day grid. Assignment labels and
   colors are saved in the `planning-labels` workspace section; blocks remain
   in `planning`. Existing weekday-only assignments recur every week without
@@ -82,6 +90,11 @@ Missing readings are not treated as empty tanks.
   `records` array. It saves the whole batch in a transaction; retries with the
   same request ID return existing copies without adding duplicates. The frontend
   retains that ID after a failed request until a successful retry, while open.
+  Labels and individual shifts can have `kind`: `work`, `break`, or `rest`.
+  A shift without its own kind follows the label. Legacy PAUSE/REPOS labels
+  (or tasks without a label) default to break/rest. Break and rest blocks stay
+  visible but contribute zero worked minutes; they do not subtract from
+  overlapping work blocks. Copy/paste preserves the shift kind and label.
 
 - Museum workspace responses always expose the database record ID, even when
   legacy JSON data contains a demo `id`. Reload the Museum page after deploying
