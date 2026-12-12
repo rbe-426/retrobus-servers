@@ -66,6 +66,11 @@ Missing readings are not treated as empty tanks.
 
 ## Notes
 
+- Museum workspace responses always expose the database record ID, even when
+  legacy JSON data contains a demo `id`. Reload the Museum page after deploying
+  this fix before editing existing records; no data migration is required.
+  Loading failures no longer display unsaved demo records as actionable data.
+
 - AG QR links (`/ag/rejoindre?code=...`) require login and retain the session
   code through the login redirect. Joining refreshes the session status and
   displays either the waiting screen or the open ballots. Failed status

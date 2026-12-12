@@ -2092,7 +2092,7 @@ app.get('/api/museum/workspace/:section', requireAuth, requireMuseumWorkspaceSec
       where: { section: req.params.section },
       orderBy: { updatedAt: 'desc' },
     });
-    res.json({ records: records.map((record) => ({ id: record.id, ...record.data })) });
+    res.json({ records: records.map((record) => ({ ...record.data, id: record.id })) });
   } catch (error) {
     console.error('❌ GET /api/museum/workspace:', error.message);
     res.status(500).json({ error: 'Impossible de charger les données du Musée' });
@@ -2107,7 +2107,7 @@ app.post('/api/museum/workspace/:section', requireAuth, requireMuseumWorkspaceSe
     const record = await prisma.museumWorkspaceRecord.create({
       data: { section: req.params.section, data: req.body.data },
     });
-    res.status(201).json({ record: { id: record.id, ...record.data } });
+    res.status(201).json({ record: { ...record.data, id: record.id } });
   } catch (error) {
     console.error('❌ POST /api/museum/workspace:', error.message);
     res.status(500).json({ error: 'Impossible d’enregistrer les données du Musée' });
@@ -2125,7 +2125,7 @@ app.patch('/api/museum/workspace/:section/:id', requireAuth, requireMuseumWorksp
       where: { id: existing.id },
       data: { data: req.body.data },
     });
-    res.json({ record: { id: record.id, ...record.data } });
+    res.json({ record: { ...record.data, id: record.id } });
   } catch (error) {
     console.error('❌ PATCH /api/museum/workspace:', error.message);
     res.status(500).json({ error: 'Impossible de modifier les données du Musée' });
