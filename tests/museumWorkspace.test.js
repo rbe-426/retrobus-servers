@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import { museumTeamDirectory } from '../src/lib/museumTeam.js';
-import { museumPlanningReplacements, validMuseumPlanningCopy } from '../src/lib/museumPlanning.js';
+import { museumPlanningReplacements, validMuseumPlanningCopy, swapMuseumPlanning } from '../src/lib/museumPlanning.js';
+import { onPlanningDate, planningMinutes } from '../../src/lib/museumPlanning.js';
 
 const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const start = server.indexOf('const museumWorkspaceSections =');
@@ -55,7 +56,7 @@ function harness({ failCreateAt, members = [], users = [], teamFailure = false }
       delete: async ({ where }) => records.delete(where.id)
     }
   };
-  vm.runInNewContext(server.slice(start, end), { app, prisma, museumTeamDirectory, museumPlanningReplacements, validMuseumPlanningCopy, requireAuth(_req, _res, next) { next(); }, console });
+  vm.runInNewContext(server.slice(start, end), { app, prisma, museumTeamDirectory, museumPlanningReplacements, validMuseumPlanningCopy, swapMuseumPlanning, requireAuth(_req, _res, next) { next(); }, console });
   return {
     records,
     request: async (method, { section = 'reservations', id, data, path: routePath, body } = {}) => {
@@ -68,7 +69,7 @@ function harness({ failCreateAt, members = [], users = [], teamFailure = false }
       const path = routePath || `/api/museum/workspace/:section${id === undefined ? '' : '/:id'}`;
       for (const callback of handlers.get(`${method} ${path}`)) {
         let continued = false;
-        await callback({ params: { section, id }, body: body || { data } }, res, () => { continued = true; });
+        await callback({ params: { section, id }, body: body || { data }, user: { email: 'manager@example.invalid' } }, res, () => { continued = true; });
         if (!continued) break;
       }
       return { status, payload };
@@ -237,4 +238,91 @@ test('replacement failure restores removed blocks and recurring exclusions toget
   const invalid = { ...request, body: { ...request.body, records: [{ personnel: 'Test', date: '2026-02-30', recurring: false }] } };
   assert.equal((await api.request('post', invalid)).status, 400);
   assert.equal(api.records.has('dated'), true);
+});
+
+function swapFixture(options = {}, otherPerson = 'Camille') {
+  const api = harness(options);
+  const source = { personnel: 'Camille', date: '2026-12-16' };
+  const target = { personnel: otherPerson, date: '2026-12-18' };
+  const rows = [
+    { id: 'wednesday', data: { personnel: 'Camille', jour: 'Mercredi', horaire: '09:00-17:00', tache: 'Accueil', zone: 'Hall', labelId: 'work-label' } },
+    { id: 'pause', data: { personnel: 'Camille', date: source.date, recurring: false, horaire: '12:00-13:00', kind: 'break', tache: 'Déjeuner' } },
+    { id: 'friday', data: { personnel: otherPerson, date: '2026-12-04', recurring: true, until: '2026-12-31', horaire: '10:00-12:00', kind: 'rest', tache: 'REPOS' } }
+  ];
+  for (const row of rows) api.records.set(row.id, { ...row, section: 'planning' });
+  const body = {
+    requestId: 'f087301d-f4d7-4c0d-944d-9a5e69cc8c6a', source, target,
+    agreed: otherPerson !== 'Camille',
+    expected: {
+      source: rows.slice(0, 2).map(row => ({ ...row.data, id: row.id })),
+      target: [{ ...rows[2].data, id: rows[2].id }]
+    }
+  };
+  return { api, request: { path: '/api/museum/workspace/planning/swap', body } };
+}
+
+test('whole-cell swap exchanges a person’s days including breaks and rest, without changing other weeks', async () => {
+  const { api, request } = swapFixture();
+  const result = await api.request('post', request);
+  assert.equal(result.status, 200);
+  const { planning } = result.payload;
+  const source = planning.filter(item => onPlanningDate(item, request.body.source.date));
+  const target = planning.filter(item => onPlanningDate(item, request.body.target.date));
+  assert.equal(source.length, 1);
+  assert.equal(source[0].kind, 'rest');
+  assert.equal(source[0].horaire, '10:00-12:00');
+  assert.equal(target.length, 2);
+  assert.equal(target.find(item => item.kind === 'break').horaire, '12:00-13:00');
+  assert.equal(target.find(item => item.labelId === 'work-label').zone, 'Hall');
+  assert.equal(target.reduce((sum, item) => sum + planningMinutes(item), 0), 480);
+  assert.equal(onPlanningDate(api.records.get('wednesday').data, '2026-12-23'), true);
+  assert.equal(onPlanningDate(api.records.get('friday').data, '2026-12-25'), true);
+  assert.equal(api.records.has('pause'), false);
+  const receipt = api.records.get(`planning-swap:${request.body.requestId}`);
+  assert.equal(receipt.data.by, 'manager@example.invalid');
+  assert.equal((await api.request('post', request)).status, 200);
+  assert.deepEqual((await api.request('post', request)).payload, result.payload);
+});
+
+test('cross-person swap requires explicit agreement and rejects stale previews without mutations', async () => {
+  const { api, request } = swapFixture({}, 'Alex');
+  const before = structuredClone([...api.records]);
+  assert.equal((await api.request('post', { ...request, body: { ...request.body, agreed: false } })).status, 400);
+  const stale = structuredClone(request);
+  stale.body.expected.source[0].horaire = '09:00-18:00';
+  assert.equal((await api.request('post', stale)).status, 409);
+  assert.deepEqual([...api.records], before);
+  const result = await api.request('post', request);
+  assert.equal(result.status, 200);
+  assert.equal(result.payload.planning.filter(item => item.personnel === 'Alex' && onPlanningDate(item, '2026-12-18')).length, 2);
+  assert.equal(result.payload.planning.find(item => item.personnel === 'Camille' && onPlanningDate(item, '2026-12-16')).kind, 'rest');
+  assert.equal(api.records.get(`planning-swap:${request.body.requestId}`).data.signature.agreed, true);
+});
+
+test('failed swap rolls back both sides and receipt; retry remains safe after swapped blocks are later removed', async () => {
+  const { api, request } = swapFixture({ failCreateAt: 2 });
+  const before = structuredClone([...api.records]);
+  assert.equal((await api.request('post', request)).status, 500);
+  assert.deepEqual([...api.records], before);
+  assert.equal((await api.request('post', request)).status, 200);
+  const copyId = `planning-swap:${request.body.requestId}:0`;
+  api.records.delete(copyId);
+  const after = structuredClone([...api.records]);
+  assert.equal((await api.request('post', request)).status, 200);
+  assert.deepEqual([...api.records], after);
+  const changed = { ...request, body: { ...request.body, target: { ...request.body.target, date: '2026-12-19' } } };
+  assert.equal((await api.request('post', changed)).status, 409);
+});
+
+test('swap can move a whole day into an empty cell but rejects same-cell and both-empty swaps', async () => {
+  const { api, request } = swapFixture();
+  const same = { ...request, body: { ...request.body, target: request.body.source } };
+  assert.equal((await api.request('post', same)).status, 400);
+  const empty = { ...request, body: { ...request.body, source: { personnel: 'Camille', date: '2026-12-15' }, target: { personnel: 'Camille', date: '2026-12-17' }, expected: { source: [], target: [] } } };
+  assert.equal((await api.request('post', empty)).status, 400);
+  const move = { ...request, body: { ...request.body, target: empty.body.target, expected: { ...request.body.expected, target: [] } } };
+  const result = await api.request('post', move);
+  assert.equal(result.status, 200);
+  assert.equal(result.payload.planning.filter(item => onPlanningDate(item, '2026-12-16')).length, 0);
+  assert.equal(result.payload.planning.filter(item => onPlanningDate(item, '2026-12-17')).length, 2);
 });

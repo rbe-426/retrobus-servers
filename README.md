@@ -103,6 +103,16 @@ Missing readings are not treated as empty tanks.
   overlapping work blocks. Copy/paste preserves the shift kind and label.
   The compact grid shows label and hours on two lines per block; zone and task
   remain available on hover and in the edit drawer.
+  The cell menu also offers "Echanger les creneaux": choose another date/person
+  and preview both days. Entire cells are swapped, including break/rest blocks;
+  an empty destination moves the source day. Cross-person swaps require the
+  manager to confirm both people's agreement (no approval notification flow).
+  `POST /api/museum/workspace/planning/swap` accepts a UUID `requestId`, `source`
+  and `target` (`personnel`, `date`), `agreed`, and `expected.source/target`
+  snapshots of the displayed blocks. The server rejects stale previews (409)
+  and swaps both cells atomically, excluding only those dates from recurring
+  series. A `planning-swaps` receipt records the operator, agreement and time,
+  so a retry cannot swap the cells back, even after later edits or deletions.
 
 - Museum workspace responses always expose the database record ID, even when
   legacy JSON data contains a demo `id`. Reload the Museum page after deploying

@@ -21,7 +21,7 @@ import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from '.
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
 import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
 import { museumTeamDirectory } from './lib/museumTeam.js';
-import { museumPlanningReplacements, validMuseumPlanningCopy } from './lib/museumPlanning.js';
+import { museumPlanningReplacements, validMuseumPlanningCopy, swapMuseumPlanning } from './lib/museumPlanning.js';
 import { 
   generateCSRFToken, 
   csrfProtection, 
@@ -2202,6 +2202,18 @@ app.post('/api/museum/workspace/planning/copies', requireAuth, async (req, res) 
     res.status(conflict ? 409 : 500).json({
       error: conflict ? 'Une autre opération a eu lieu. Réessayez la copie.' : 'Copie impossible. Réessayez : les créneaux ne seront pas ajoutés en double.'
     });
+  }
+});
+
+app.post('/api/museum/workspace/planning/swap', requireAuth, async (req, res) => {
+  try {
+    res.json(await swapMuseumPlanning(prisma, req.body, req.user?.email || req.user?.id));
+  } catch (error) {
+    console.error('❌ Échange planning Musée:', error.message);
+    const status = error.status || (['P2034', 'P2002'].includes(error.code) ? 409 : 500);
+    res.status(status).json({ error: error.status ? error.message : status === 409
+      ? 'Une autre opération a eu lieu. Réessayez ou actualisez l’aperçu.'
+      : 'Échange impossible. Réessayez : un échange déjà enregistré ne sera pas inversé.' });
   }
 });
 
