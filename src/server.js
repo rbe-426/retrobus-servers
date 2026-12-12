@@ -19,6 +19,7 @@ import {
 import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
+import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
 import { 
   generateCSRFToken, 
   csrfProtection, 
@@ -2069,6 +2070,7 @@ app.use('/api/ticketing', ticketingRoutes);
 
 // Routes musée (gestion des collections et modules)
 app.use('/api/museum', museumRoutes);
+app.use('/api/museum/ticketing', createMuseumTicketingRouter({ prisma, requireAuth }));
 
 // Bot Discord: service-to-service routes protected by BOT920_SERVICE_TOKEN.
 app.use('/api/bot920', bot920Routes);
