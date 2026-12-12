@@ -66,6 +66,10 @@ Missing readings are not treated as empty tanks.
 
 ## Notes
 
+- Route address inputs offer "Enregistrer ce lieu": a dialog shows the address
+  and asks for a name in the shared address book. Enter submits; failed saves
+  retain the name for retry, and saved addresses show "Dans le carnet".
+
 - In vehicle administration, an insurance PDF without validity dates is shown
   as incomplete, not missing. Dates must be entered separately; they are not
   extracted from the PDF. The saved attachment remains downloadable, and the
