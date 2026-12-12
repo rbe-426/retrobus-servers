@@ -81,20 +81,28 @@ Missing readings are not treated as empty tanks.
   a recurrence affects the whole series. Hours sum individual same-day shifts
   (breaks excluded; overlaps are warned about on the selected date, not deducted).
   No automatic demo planning is created when the list is empty.
-  Each cell's menu supports copying all shifts, additive pasting to another
+  Each cell's menu supports copying all shifts, replacement pasting to another
   person/date, and duplication to selected dates (including outside the current
   week). Ctrl/Cmd+C and Ctrl/Cmd+V apply to the focused cell; the internal
   clipboard lasts until the planning component is closed. Copies are dated
   one-off shifts, retaining times, labels, tasks and zones, never recurrence.
-  `POST /api/museum/workspace/planning/copies` accepts a UUID `requestId` and
-  `records` array. It saves the whole batch in a transaction; retries with the
+  `POST /api/museum/workspace/planning/copies` accepts a UUID `requestId`,
+  `records` array and `mode: "replace"` from the current frontend. Missing mode
+  preserves additive behavior for older clients. Replacement deletes dated
+  blocks in the target cells, but only adds `excludedDates` to recurring
+  series, leaving their other occurrences unchanged. It saves the whole batch
+  in a transaction; retries with the
   same request ID return existing copies without adding duplicates. The frontend
   retains that ID after a failed request until a successful retry, while open.
+  The response includes the complete `planning` snapshot so deleted shifts and
+  recurrence exceptions are reflected immediately, including after a retry.
   Labels and individual shifts can have `kind`: `work`, `break`, or `rest`.
   A shift without its own kind follows the label. Legacy PAUSE/REPOS labels
   (or tasks without a label) default to break/rest. Break and rest blocks stay
   visible but contribute zero worked minutes; they do not subtract from
   overlapping work blocks. Copy/paste preserves the shift kind and label.
+  The compact grid shows label and hours on two lines per block; zone and task
+  remain available on hover and in the edit drawer.
 
 - Museum workspace responses always expose the database record ID, even when
   legacy JSON data contains a demo `id`. Reload the Museum page after deploying

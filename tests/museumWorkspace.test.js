@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import { museumTeamDirectory } from '../src/lib/museumTeam.js';
+import { museumPlanningReplacements, validMuseumPlanningCopy } from '../src/lib/museumPlanning.js';
 
 const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const start = server.indexOf('const museumWorkspaceSections =');
@@ -54,7 +55,7 @@ function harness({ failCreateAt, members = [], users = [], teamFailure = false }
       delete: async ({ where }) => records.delete(where.id)
     }
   };
-  vm.runInNewContext(server.slice(start, end), { app, prisma, museumTeamDirectory, requireAuth(_req, _res, next) { next(); }, console });
+  vm.runInNewContext(server.slice(start, end), { app, prisma, museumTeamDirectory, museumPlanningReplacements, validMuseumPlanningCopy, requireAuth(_req, _res, next) { next(); }, console });
   return {
     records,
     request: async (method, { section = 'reservations', id, data, path: routePath, body } = {}) => {
@@ -201,4 +202,39 @@ test('empty team does not create demo staff and directory failure is not an empt
   const failed = await harness({ teamFailure: true }).request('get', { path: '/api/museum/team' });
   assert.equal(failed.status, 500);
   assert.match(failed.payload.error, /synchroniser/);
+});
+
+test('replacement removes dated blocks and excludes only targeted occurrences of recurring series', async () => {
+  const api = harness();
+  api.records.set('dated', { id: 'dated', section: 'planning', data: { personnel: 'Test', date: '2026-12-15', horaire: '08:00-09:00' } });
+  api.records.set('weekly', { id: 'weekly', section: 'planning', data: { personnel: 'Test', date: '2026-12-01', recurring: true, until: '2026-12-31', horaire: '09:00-17:00' } });
+  api.records.set('legacy', { id: 'legacy', section: 'planning', data: { personnel: 'Test', jour: 'Mercredi', horaire: '10:00-12:00', excludedDates: ['2026-12-02'] } });
+  api.records.set('other', { id: 'other', section: 'planning', data: { personnel: 'Other', date: '2026-12-15' } });
+  const request = { ...copyRequest, body: { ...copyRequest.body, mode: 'replace' } };
+  const response = await api.request('post', request);
+  assert.equal(response.status, 200);
+  assert.equal(api.records.has('dated'), false);
+  assert.deepEqual(api.records.get('weekly').data.excludedDates, ['2026-12-15']);
+  assert.deepEqual(api.records.get('legacy').data.excludedDates, ['2026-12-02', '2026-12-16']);
+  assert.equal(api.records.get('weekly').data.until, '2026-12-31');
+  assert.equal(api.records.has('other'), true);
+  assert.equal(response.payload.planning.length, 5);
+  const retry = await api.request('post', request);
+  assert.deepEqual(retry.payload, response.payload);
+});
+
+test('replacement failure restores removed blocks and recurring exclusions together', async () => {
+  const api = harness({ failCreateAt: 2 });
+  const dated = { id: 'dated', section: 'planning', data: { personnel: 'Test', date: '2026-12-15' } };
+  const weekly = { id: 'weekly', section: 'planning', data: { personnel: 'Test', jour: 'Mercredi' } };
+  api.records.set(dated.id, dated);
+  api.records.set(weekly.id, weekly);
+  const request = { ...copyRequest, body: { ...copyRequest.body, mode: 'replace' } };
+  assert.equal((await api.request('post', request)).status, 500);
+  assert.deepEqual(api.records.get('dated'), dated);
+  assert.deepEqual(api.records.get('weekly'), weekly);
+  assert.equal(api.records.size, 3);
+  const invalid = { ...request, body: { ...request.body, records: [{ personnel: 'Test', date: '2026-02-30', recurring: false }] } };
+  assert.equal((await api.request('post', invalid)).status, 400);
+  assert.equal(api.records.has('dated'), true);
 });
