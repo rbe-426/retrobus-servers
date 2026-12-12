@@ -32,7 +32,14 @@ export function createMuseumTicketingRouter({ prisma, requireAuth }) {
   };
 
   router.post('/quote', run(async (req, res) => {
-    res.json(quoteMuseumReservation(req.body, await catalog(prisma), req.user?.email));
+    const items = await catalog(prisma);
+    if (req.body.reservationId) {
+      const existing = await reservation(prisma, req.body.reservationId);
+      if (existing.data.paiementEffectue || existing.data.arrivedAt) throw new MuseumTicketingError('Une réservation réglée ne peut plus être modifiée.', 409);
+      const previousCode = items.codes.find(code => code.id === existing.data.pricing?.promo?.id);
+      if (previousCode) previousCode.usedCount = Math.max(0, Number(previousCode.usedCount || 0) - 1);
+    }
+    res.json(quoteMuseumReservation(req.body, items, req.user?.email));
   }));
 
   router.post('/reservations', run(async (req, res) => {
@@ -51,6 +58,23 @@ export function createMuseumTicketingRouter({ prisma, requireAuth }) {
       return saved;
     });
     res.status(201).json({ record: museumRecord(row) });
+  }));
+
+  router.patch('/reservations/:id', run(async (req, res) => {
+    const row = await transaction(async db => {
+      const existing = await reservation(db, req.params.id);
+      if (existing.data.paiementEffectue || existing.data.arrivedAt) throw new MuseumTicketingError('Une réservation réglée ne peut plus être modifiée.', 409);
+      const previousCodeId = existing.data.pricing?.promo?.id;
+      if (previousCodeId) {
+        const previousCode = await db.museumWorkspaceRecord.findFirst({ where: { id: previousCodeId, section: 'museum-codes' } });
+        if (previousCode) await update(db, previousCode, { ...previousCode.data, usedCount: Math.max(0, Number(previousCode.data.usedCount || 0) - 1) });
+      }
+      const quote = quoteMuseumReservation(req.body, await catalog(db), req.user?.email);
+      const data = museumReservationInput(req.body, quote);
+      await consumeCode(db, quote);
+      return update(db, existing, { ...existing.data, ...data, createdAt: existing.data.createdAt || data.createdAt });
+    });
+    res.json({ record: museumRecord(row) });
   }));
 
   router.post('/reservations/:id/payment', run(async (req, res) => {
