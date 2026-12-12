@@ -73,6 +73,15 @@ Missing readings are not treated as empty tanks.
   a recurrence affects the whole series. Hours sum individual same-day shifts
   (breaks excluded; overlaps are warned about on the selected date, not deducted).
   No automatic demo planning is created when the list is empty.
+  Each cell's menu supports copying all shifts, additive pasting to another
+  person/date, and duplication to selected dates (including outside the current
+  week). Ctrl/Cmd+C and Ctrl/Cmd+V apply to the focused cell; the internal
+  clipboard lasts until the planning component is closed. Copies are dated
+  one-off shifts, retaining times, labels, tasks and zones, never recurrence.
+  `POST /api/museum/workspace/planning/copies` accepts a UUID `requestId` and
+  `records` array. It saves the whole batch in a transaction; retries with the
+  same request ID return existing copies without adding duplicates. The frontend
+  retains that ID after a failed request until a successful retry, while open.
 
 - Museum workspace responses always expose the database record ID, even when
   legacy JSON data contains a demo `id`. Reload the Museum page after deploying

@@ -2146,6 +2146,36 @@ app.delete('/api/museum/workspace/:section/:id', requireAuth, requireMuseumWorks
   }
 });
 
+app.post('/api/museum/workspace/planning/copies', requireAuth, async (req, res) => {
+  const { requestId, records } = req.body || {};
+  if (typeof requestId !== 'string' || !/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(requestId) ||
+      !Array.isArray(records) || !records.length ||
+      records.some(data => !data || typeof data !== 'object' || Array.isArray(data) || data.recurring !== false || !data.date)) {
+    return res.status(400).json({ error: 'Copies de planning invalides.' });
+  }
+  try {
+    const saved = await prisma.$transaction(async db => {
+      const result = [];
+      for (const [index, data] of records.entries()) {
+        const id = `${requestId}-${index}`;
+        const existing = await db.museumWorkspaceRecord.findUnique({ where: { id } });
+        if (existing && existing.section !== 'planning') {
+          throw Object.assign(new Error('Identifiant de copie déjà utilisé.'), { status: 409 });
+        }
+        result.push(existing || await db.museumWorkspaceRecord.create({ data: { id, section: 'planning', data } }));
+      }
+      return result;
+    }, { isolationLevel: 'Serializable', maxWait: 15000, timeout: 30000 });
+    res.json({ records: saved.map(record => ({ ...record.data, id: record.id })) });
+  } catch (error) {
+    console.error('❌ Copie planning Musée:', error.message);
+    const conflict = error.status === 409 || error.code === 'P2034';
+    res.status(conflict ? 409 : 500).json({
+      error: conflict ? 'Une autre opération a eu lieu. Réessayez la copie.' : 'Copie impossible. Réessayez : les créneaux ne seront pas ajoutés en double.'
+    });
+  }
+});
+
 // Routes RétroMail (gestion des emails Infomaniak)
 app.use('/api/mail', mailRoutes);
 

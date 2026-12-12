@@ -8,7 +8,8 @@ const start = server.indexOf('const museumWorkspaceSections =');
 const end = server.indexOf('// Routes RétroMail', start);
 assert.ok(start >= 0 && end > start);
 
-function harness() {
+function harness({ failCreateAt } = {}) {
+  let createCount = 0;
   const records = new Map([
     ['reservation-db-id', { id: 'reservation-db-id', section: 'reservations', data: { id: 6, nom: 'Test', paiementEffectue: false } }]
   ]);
@@ -17,14 +18,25 @@ function harness() {
     method, (path, ...callbacks) => handlers.set(`${method} ${path}`, callbacks)
   ]));
   const prisma = {
+    $transaction: async callback => {
+      const before = new Map(records);
+      try { return await callback(prisma); }
+      catch (error) {
+        records.clear();
+        for (const [id, record] of before) records.set(id, record);
+        throw error;
+      }
+    },
     museumWorkspaceRecord: {
+      findUnique: async ({ where }) => records.get(where.id) || null,
       findMany: async ({ where }) => [...records.values()].filter(record => record.section === where.section),
       findFirst: async ({ where }) => {
         const record = records.get(where.id);
         return record?.section === where.section ? record : null;
       },
       create: async ({ data }) => {
-        const record = { ...data, id: 'created-db-id' };
+        if (++createCount === failCreateAt) throw new Error('Simulated copy storage failure');
+        const record = { ...data, id: data.id || 'created-db-id' };
         records.set(record.id, record);
         return record;
       },
@@ -39,17 +51,17 @@ function harness() {
   vm.runInNewContext(server.slice(start, end), { app, prisma, requireAuth(_req, _res, next) { next(); }, console });
   return {
     records,
-    request: async (method, { section = 'reservations', id, data } = {}) => {
+    request: async (method, { section = 'reservations', id, data, path: routePath, body } = {}) => {
       let status = 200;
       let payload;
       const res = {
         status(code) { status = code; return this; },
         json(value) { payload = value; return this; }
       };
-      const path = `/api/museum/workspace/:section${id === undefined ? '' : '/:id'}`;
+      const path = routePath || `/api/museum/workspace/:section${id === undefined ? '' : '/:id'}`;
       for (const callback of handlers.get(`${method} ${path}`)) {
         let continued = false;
-        await callback({ params: { section, id }, body: { data } }, res, () => { continued = true; });
+        await callback({ params: { section, id }, body: body || { data } }, res, () => { continued = true; });
         if (!continued) break;
       }
       return { status, payload };
@@ -66,11 +78,47 @@ test('legacy reservation ID cannot hide the database ID during listing and payme
     id: reservation.id,
     data: { ...reservation, id: 6, paiementEffectue: true }
   });
+
   assert.equal(paid.status, 200);
   assert.equal(paid.payload.record.id, 'reservation-db-id');
   assert.equal(paid.payload.record.paiementEffectue, true);
   assert.equal(paid.payload.record.nom, 'Test');
   assert.equal((await api.request('get')).payload.records[0].paiementEffectue, true);
+});
+
+const copyRequest = {
+  path: '/api/museum/workspace/planning/copies',
+  body: {
+    requestId: 'a5570a1e-1fe8-4de3-a7bc-21f8ddf327cc',
+    records: ['2026-12-15', '2026-12-16'].map(date => ({
+      personnel: 'Test', date, recurring: false, until: '', horaire: '09:00-12:00', tache: 'Accueil', labelId: 'label-id'
+    }))
+  }
+};
+
+test('copying to multiple dates appends records and retries do not duplicate them', async () => {
+  const api = harness();
+  api.records.set('original', { id: 'original', section: 'planning', data: { personnel: 'Test', jour: 'Mardi', horaire: '09:00-10:00' } });
+  const first = await api.request('post', copyRequest);
+  const retry = await api.request('post', copyRequest);
+  assert.equal(first.status, 200);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(first.payload, retry.payload);
+  assert.equal(first.payload.records.length, 2);
+  assert.equal(first.payload.records[1].date, '2026-12-16');
+  assert.equal(first.payload.records[0].labelId, 'label-id');
+  assert.equal(api.records.size, 4);
+  assert.equal(api.records.get('original').data.horaire, '09:00-10:00');
+});
+
+test('failed multi-date copy rolls back all additions and can be retried', async () => {
+  const api = harness({ failCreateAt: 2 });
+  assert.equal((await api.request('post', copyRequest)).status, 500);
+  assert.equal(api.records.size, 1);
+  assert.equal((await api.request('post', copyRequest)).status, 200);
+  assert.equal(api.records.size, 3);
+  const invalid = await api.request('post', { ...copyRequest, body: { ...copyRequest.body, records: [] } });
+  assert.equal(invalid.status, 400);
 });
 
 test('created demo records return an editable and deletable database ID', async () => {
