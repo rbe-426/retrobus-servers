@@ -66,6 +66,11 @@ Missing readings are not treated as empty tanks.
 
 ## Notes
 
+- AG QR links (`/ag/rejoindre?code=...`) require login and retain the session
+  code through the login redirect. Joining refreshes the session status and
+  displays either the waiting screen or the open ballots. Failed status
+  requests are visible with a retry action.
+
 - Route address inputs offer "Enregistrer ce lieu": a dialog shows the address
   and asks for a name in the shared address book. Enter submits; failed saves
   retain the name for retry, and saved addresses show "Dans le carnet".
