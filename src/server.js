@@ -2077,7 +2077,7 @@ app.use('/api/bot920', bot920Routes);
 app.use('/api/admin/bot920', requireAuth, requireBot920Access, createBot920ConfigRouter());
 
 const museumWorkspaceSections = new Set([
-  'restorations', 'docs', 'events', 'facing', 'floor', 'staff', 'planning',
+  'restorations', 'docs', 'events', 'facing', 'floor', 'staff', 'planning', 'planning-labels',
   'visitors', 'reservations', 'tickets', 'shop-items', 'reductions', 'exonerations', 'museum-finance', 'layout',
 ]);
 

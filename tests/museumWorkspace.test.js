@@ -14,7 +14,7 @@ function harness() {
   ]);
   const handlers = new Map();
   const app = Object.fromEntries(['get', 'post', 'patch', 'delete'].map(method => [
-    method, (path, ...callbacks) => handlers.set(`${method} ${path}`, callbacks.at(-1))
+    method, (path, ...callbacks) => handlers.set(`${method} ${path}`, callbacks)
   ]));
   const prisma = {
     museumWorkspaceRecord: {
@@ -36,7 +36,7 @@ function harness() {
       delete: async ({ where }) => records.delete(where.id)
     }
   };
-  vm.runInNewContext(server.slice(start, end), { app, prisma, requireAuth() {}, console });
+  vm.runInNewContext(server.slice(start, end), { app, prisma, requireAuth(_req, _res, next) { next(); }, console });
   return {
     records,
     request: async (method, { section = 'reservations', id, data } = {}) => {
@@ -47,7 +47,11 @@ function harness() {
         json(value) { payload = value; return this; }
       };
       const path = `/api/museum/workspace/:section${id === undefined ? '' : '/:id'}`;
-      await handlers.get(`${method} ${path}`)({ params: { section, id }, body: { data } }, res);
+      for (const callback of handlers.get(`${method} ${path}`)) {
+        let continued = false;
+        await callback({ params: { section, id }, body: { data } }, res, () => { continued = true; });
+        if (!continued) break;
+      }
       return { status, payload };
     }
   };
@@ -85,4 +89,20 @@ test('a missing record or wrong section stays a 404 rather than matching an embe
     assert.equal((await api.request('patch', { ...params, data: { paiementEffectue: true } })).status, 404);
   }
   assert.equal(api.records.get('reservation-db-id').data.paiementEffectue, false);
+});
+
+test('planning labels retain their color and identity after saving and reloading', async () => {
+  const api = harness();
+  const section = 'planning-labels';
+  const created = await api.request('post', { section, data: { nom: 'Atelier', color: '#facc15' } });
+  assert.equal(created.status, 201);
+  const id = created.payload.record.id;
+  const updated = await api.request('patch', { section, id, data: { nom: 'Maintenance', color: '#16a34a' } });
+  assert.equal(updated.status, 200);
+  const listed = await api.request('get', { section });
+  assert.equal(listed.payload.records.length, 1);
+  assert.equal(listed.payload.records[0].id, id);
+  assert.equal(listed.payload.records[0].nom, 'Maintenance');
+  assert.equal(listed.payload.records[0].color, '#16a34a');
+  assert.equal((await api.request('get', { section: 'unknown-section' })).status, 404);
 });

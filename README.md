@@ -66,6 +66,14 @@ Missing readings are not treated as empty tanks.
 
 ## Notes
 
+- Museum planning is a dated weekly person/day grid. Assignment labels and
+  colors are saved in the `planning-labels` workspace section; blocks remain
+  in `planning`. Existing weekday-only assignments recur every week without
+  rewriting them. Dated recurrences have optional end dates. Editing/deleting
+  a recurrence affects the whole series. Hours sum individual same-day shifts
+  (breaks excluded; overlaps are warned about on the selected date, not deducted).
+  No automatic demo planning is created when the list is empty.
+
 - Museum workspace responses always expose the database record ID, even when
   legacy JSON data contains a demo `id`. Reload the Museum page after deploying
   this fix before editing existing records; no data migration is required.
