@@ -54,7 +54,11 @@ in database backups and monitor database size, especially for videos.
 
 Public URLs remain `/uploads/public-news/:filename`. Existing disk files keep
 working, but must be imported into the database before the next redeployment
-to become durable. Missing files cannot be recreated from their URLs: restore
+to become durable. Run `node import-public-news-media.mjs` on the old API
+instance, or pass an explicit directory containing restored media files.
+The import preserves filenames/URLs, skips already imported files, never
+deletes originals and exits with an error on storage failure.
+Missing files cannot be recreated from their URLs: restore
 a backup or upload the originals again and update the article's cover,
 attachments and Markdown links. RetroActus storage is unchanged.
 
