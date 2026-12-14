@@ -682,6 +682,14 @@ model PublicNews {
   @@index([publishedAt])
 }
 
+model PublicNewsMedia {
+  filename     String   @id
+  originalName String
+  mimeType     String
+  data         Bytes
+  createdAt    DateTime @default(now())
+}
+
 model RetroNewsPollVotes {
   id        String   @id @default(cuid())
   newsId    String   // ID de la RetroNews

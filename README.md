@@ -38,6 +38,26 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 - Vehicles: `GET /api/vehicles`, usages, maintenance, service schedule
 - Finance: stats, bank balance, transactions, scheduled-expenses, expense-reports
 
+## Public news URLs and media
+
+Public news responses include the unique title-based `slug`. Both
+`GET /public/news/:slug` and old article IDs resolve published articles only.
+The public website redirects old ID links to the title-based URL and renders
+attached images, videos and documents in addition to the Markdown body.
+
+Apply migration `20261212120000_add_public_news_media` with
+`npx prisma migrate deploy` and regenerate the client with `npx prisma generate`
+before restarting the API. New public-news uploads (50 MB maximum) are stored
+as binary data in PostgreSQL, not on Railway's ephemeral disk. No Railway
+volume or external storage credentials are required. Include `PublicNewsMedia`
+in database backups and monitor database size, especially for videos.
+
+Public URLs remain `/uploads/public-news/:filename`. Existing disk files keep
+working, but must be imported into the database before the next redeployment
+to become durable. Missing files cannot be recreated from their URLs: restore
+a backup or upload the originals again and update the article's cover,
+attachments and Markdown links. RetroActus storage is unchanged.
+
 ## Vehicle fuel readings
 
 Apply `prisma migrate deploy` and regenerate the client with `prisma generate`

@@ -8204,7 +8204,10 @@ const normalizePublicNewsForPrisma = (data, userId, slug) => ({
   updatedAt: new Date()
 });
 
-const formatPublicNewsForFrontend = (news) => formatRetroNewsForFrontend({ ...news, showOnExternal: true, polls: null });
+const formatPublicNewsForFrontend = (news) => ({
+  ...formatRetroNewsForFrontend({ ...news, showOnExternal: true, polls: null }),
+  slug: news.slug,
+});
 
 const uniquePublicNewsSlug = async (title, currentId) => {
   const base = publicNewsSlug(title);
@@ -8247,7 +8250,9 @@ app.get('/api/public-news', requireAuth, requireAdmin, async (_req, res) => {
 app.get(['/public/news', '/public/news/:slug'], async (req, res) => {
   try {
     await backfillPublicNewsSlugs();
-    const where = req.params.slug ? { slug: req.params.slug, published: true } : { published: true };
+    const where = req.params.slug
+      ? { OR: [{ slug: req.params.slug }, { id: req.params.slug }], published: true }
+      : { published: true };
     if (req.params.slug) {
       const article = await prisma.publicNews.findFirst({ where });
       return article ? res.json(formatPublicNewsForFrontend(article)) : res.status(404).json({ error: 'News not found' });
@@ -8293,19 +8298,8 @@ app.delete('/api/public-news/:id', requireAuth, requireAdmin, async (req, res) =
   }
 });
 
-const publicNewsMediaStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    const uploadDir = path.join(pathRoot, 'uploads', 'public-news');
-    fs.mkdirSync(uploadDir, { recursive: true });
-    cb(null, uploadDir);
-  },
-  filename: (_req, file, cb) => {
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1E9)}${path.extname(file.originalname)}`);
-  }
-});
-
 const publicNewsMediaUpload = multer({
-  storage: publicNewsMediaStorage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 50 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp', 'video/mp4', 'video/webm', 'application/pdf'];
@@ -8313,25 +8307,55 @@ const publicNewsMediaUpload = multer({
   }
 });
 
-app.post('/api/public-news/media/upload', requireAuth, requireAdmin, uploadLimiter, publicNewsMediaUpload.single('media'), (req, res) => {
+app.post('/api/public-news/media/upload', requireAuth, requireAdmin, uploadLimiter, publicNewsMediaUpload.single('media'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Aucun fichier uploadé' });
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol;
-  const finalProtocol = protocol === 'https' || req.get('host')?.includes('railway.app') ? 'https' : protocol;
-  const apiBaseUrl = process.env.VITE_API_URL || process.env.PUBLIC_API_BASE || `${finalProtocol}://${req.get('host')}`;
-  const relativePath = `/uploads/public-news/${req.file.filename}`;
-  const mediaType = req.file.mimetype.startsWith('video/') ? 'video' : req.file.mimetype.startsWith('image/') ? 'image' : 'file';
-  res.status(201).json({
-    success: true,
-    media: {
-      type: mediaType,
-      url: apiBaseUrl + relativePath,
-      caption: req.body.caption || '',
-      filename: req.file.filename,
-      originalName: req.file.originalname,
-      mimeType: req.file.mimetype,
-      size: req.file.size
-    }
-  });
+  try {
+    const filename = `${randomUUID()}${path.extname(req.file.originalname).toLowerCase()}`;
+    await prisma.publicNewsMedia.create({
+      data: {
+        filename,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        data: req.file.buffer,
+      },
+      select: { filename: true },
+    });
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol;
+    const finalProtocol = protocol === 'https' || req.get('host')?.includes('railway.app') ? 'https' : protocol;
+    const apiBaseUrl = process.env.VITE_API_URL || process.env.PUBLIC_API_BASE || `${finalProtocol}://${req.get('host')}`;
+    const mediaType = req.file.mimetype.startsWith('video/') ? 'video' : req.file.mimetype.startsWith('image/') ? 'image' : 'file';
+    res.status(201).json({
+      success: true,
+      media: {
+        type: mediaType,
+        url: `${apiBaseUrl.replace(/\/+$/, '')}/uploads/public-news/${filename}`,
+        caption: req.body.caption || '',
+        filename,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        size: req.file.size
+      }
+    });
+  } catch (error) {
+    console.error('POST /api/public-news/media/upload failed:', error.message);
+    res.status(500).json({ error: 'Enregistrement du média impossible. Veuillez réessayer.' });
+  }
+});
+
+// Existing disk files are still served by express.static; new uploads live in PostgreSQL.
+app.get('/uploads/public-news/:filename', async (req, res) => {
+  try {
+    const media = await prisma.publicNewsMedia.findUnique({ where: { filename: req.params.filename } });
+    if (!media) return res.set('Cache-Control', 'no-store').status(404).json({ error: 'Média introuvable' });
+    res.set('Content-Type', media.mimeType);
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(Buffer.from(media.data));
+  } catch (error) {
+    console.error('GET /uploads/public-news/:filename failed:', error.message);
+    res.set('Cache-Control', 'no-store').status(500).json({ error: 'Chargement du média impossible' });
+  }
 });
 
 // ============================================
