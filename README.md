@@ -38,6 +38,39 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 - Vehicles: `GET /api/vehicles`, usages, maintenance, service schedule
 - Finance: stats, bank balance, transactions, scheduled-expenses, expense-reports
 
+## Installment documents
+
+Finance > Echeanciers > Nouvel echeancier opens a three-step editor: parties,
+dated installments, then payment terms/conditions and a sandboxed HTML preview.
+The quote header is reused, with the same two logos and print/PDF helper.
+The original recurring-operation form remains available.
+
+Apply `20261215160000_add_installment_plan` using `npx prisma migrate deploy`,
+then run `npx prisma generate` before restarting the API. The nullable
+`scheduled_operations.paymentPlan` JSON stores version 1 of the entire editable
+document (parties, reference, total, dates, amounts, payment instructions and
+conditions). Existing rows and payment histories are not migrated or replaced.
+POST/PUT `/api/finance/scheduled-operations` accepts `{ paymentPlan }`; the server
+derives the accounting fields, never trusting client-supplied balances.
+Storage errors are explicit, not acknowledged with an in-memory-only success.
+
+The pure validation/monthly-split module in `src/lib/installmentPlan.js` is also
+imported by the frontend to keep cents, month ends and date validation identical.
+The API submodule must be present for frontend builds. No frontend or browser
+dependency is imported by the server.
+The Vite development proxy excludes this one source-module URL from `/api`
+forwarding; actual API requests continue to use the configured proxy.
+
+Creation does not record any payment. New-document payments update their balance
+atomically in a serializable transaction; overpayments are rejected. Once a
+payment is recorded, amounts/dates cannot be edited, but text and conditions can.
+The next outstanding row is derived from cumulative recorded amounts, preserving
+overdue dates instead of moving them into the future. Deleting a payment restores
+the corresponding balance without deleting the agreed schedule.
+
+Validate with `node --test tests/installmentPlan.test.js` from the API directory.
+Browser checks use simulated API responses; no production payment is necessary.
+
 ## Public news URLs and media
 
 Public news responses include the unique title-based `slug`. Both

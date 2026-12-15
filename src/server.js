@@ -19,6 +19,7 @@ import {
 import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
+import { installmentOperationData, InstallmentPlanError, recordInstallmentPayment } from './lib/installmentPlan.js';
 import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
 import { museumTeamDirectory } from './lib/museumTeam.js';
 import { museumPlanningReplacements, validMuseumPlanningCopy, swapMuseumPlanning } from './lib/museumPlanning.js';
@@ -13979,10 +13980,7 @@ app.get('/api/finance/scheduled-operations', async (req, res) => {
     res.json({ operations });
   } catch (e) {
     console.warn('⚠️ Failed to load operations from Prisma:', e.message);
-    const { eventId } = req.query;
-    let list = state.scheduled;
-    if (eventId) list = list.filter(x => x.eventId === eventId);
-    res.json({ operations: list });
+    res.status(500).json({ error: 'Impossible de charger les échéanciers enregistrés.' });
   }
 });
 
@@ -14006,7 +14004,8 @@ app.post('/api/finance/scheduled-operations', requireAuth, async (req, res) => {
       totalAmount: totalAmount,
       remainingTotalAmount: totalAmount,
       paymentsCount: 0,
-      estimatedEndDate: req.body.estimatedEndDate ? new Date(req.body.estimatedEndDate) : null
+      estimatedEndDate: req.body.estimatedEndDate ? new Date(req.body.estimatedEndDate) : null,
+      ...(req.body.paymentPlan !== undefined ? installmentOperationData(req.body.paymentPlan) : {}),
     };
     
     // Save to Prisma
@@ -14021,19 +14020,9 @@ app.post('/api/finance/scheduled-operations', requireAuth, async (req, res) => {
     res.status(201).json(saved);
   } catch (e) {
     console.error('❌ POST /api/finance/scheduled-operations error:', e.message);
-    // Fallback: save to memory only
-    const op = { 
-      id: uid(), 
-      userId: req.user?.id || req.user?.email || 'anonymous',
-      createdBy: req.user?.name || req.user?.email || 'Anonymous',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      ...req.body 
-    };
-    state.scheduled.push(op);
-    state.scheduledOperations.push(op);
-    debouncedSave();
-    res.status(201).json(op);
+    res.status(e instanceof InstallmentPlanError ? e.status : 500).json({
+      error: e instanceof InstallmentPlanError ? e.message : 'Impossible d’enregistrer l’échéancier en base.',
+    });
   }
 });
 
@@ -14046,11 +14035,19 @@ app.put('/api/finance/scheduled-operations/:id', requireAuth, async (req, res) =
       estimatedEndDate: req.body.estimatedEndDate ? new Date(req.body.estimatedEndDate) : undefined
     };
     
-    // Update in Prisma
-    const updated = await prisma.scheduled_operations.update({
-      where: { id: req.params.id },
-      data: updateData
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.scheduled_operations.findUnique({ where: { id: req.params.id } });
+      if (!existing) throw new InstallmentPlanError('Échéancier introuvable.', 404);
+      if (existing.paymentPlan || req.body.paymentPlan !== undefined) {
+        if (!req.body.paymentPlan) throw new InstallmentPlanError('Le document complet est requis pour modifier cet échéancier.');
+        const payments = await tx.scheduled_operation_payments.count({ where: { scheduledOperationId: existing.id } });
+        return tx.scheduled_operations.update({
+          where: { id: existing.id },
+          data: installmentOperationData(req.body.paymentPlan, existing, payments > 0),
+        });
+      }
+      return tx.scheduled_operations.update({ where: { id: existing.id }, data: updateData });
+    }, { isolationLevel: 'Serializable' });
     
     // Update memory state
     state.scheduled = state.scheduled.map(o => o.id === req.params.id ? updated : o);
@@ -14061,11 +14058,9 @@ app.put('/api/finance/scheduled-operations/:id', requireAuth, async (req, res) =
     res.json(updated);
   } catch (e) {
     console.error('❌ PUT /api/finance/scheduled-operations error:', e.message);
-    // Fallback: update in memory
-    state.scheduled = state.scheduled.map(o => o.id === req.params.id ? { ...o, ...req.body, updatedAt: new Date().toISOString() } : o);
-    const op = state.scheduled.find(o => o.id === req.params.id);
-    debouncedSave();
-    res.json(op);
+    res.status(e instanceof InstallmentPlanError ? e.status : e.code === 'P2034' ? 409 : 500).json({
+      error: e instanceof InstallmentPlanError ? e.message : 'Modification impossible. Actualisez puis réessayez.',
+    });
   }
 });
 
@@ -14085,11 +14080,7 @@ app.delete('/api/finance/scheduled-operations/:id', requireAuth, async (req, res
     res.json({ ok: true });
   } catch (e) {
     console.error('❌ DELETE /api/finance/scheduled-operations error:', e.message);
-    // Fallback: delete from memory
-    state.scheduled = state.scheduled.filter(o => o.id !== req.params.id);
-    state.scheduledOperations = state.scheduledOperations.filter(o => o.id !== req.params.id);
-    debouncedSave();
-    res.json({ ok: true });
+    res.status(e.code === 'P2025' ? 404 : 500).json({ error: 'Suppression de l’échéancier impossible.' });
   }
 });
 
@@ -17102,6 +17093,16 @@ app.post('/api/finance/scheduled-operations/:operationId/payments', requireAuth,
     if (!operation) {
       return res.status(404).json({ error: 'Operation not found' });
     }
+
+    if (operation.paymentPlan) {
+      const result = await recordInstallmentPayment(prisma, operationId, {
+        id: uid(), amount, period: period || new Date().toISOString().slice(0, 10),
+      });
+      state.scheduled = state.scheduled.map(row => row.id === operationId ? result.operation : row);
+      state.scheduledOperations = state.scheduledOperations.map(row => row.id === operationId ? result.operation : row);
+      debouncedSave();
+      return res.status(201).json(result.payment);
+    }
     
     const paymentId = uid();
     const paymentData = {
@@ -17205,6 +17206,9 @@ app.post('/api/finance/scheduled-operations/:operationId/payments', requireAuth,
     res.status(201).json(payment);
   } catch (e) {
     console.error('❌ POST payment error:', { message: e.message, code: e.code, stack: e.stack });
+    if (e instanceof InstallmentPlanError || e.code === 'P2034') {
+      return res.status(e.status || 409).json({ error: e instanceof InstallmentPlanError ? e.message : 'Paiement concurrent : actualisez puis réessayez.' });
+    }
     res.status(500).json({ error: e.message, code: e.code, details: process.env.NODE_ENV === 'development' ? e.stack : undefined });
   }
 });
@@ -17213,6 +17217,15 @@ app.post('/api/finance/scheduled-operations/:operationId/payments', requireAuth,
 app.delete('/api/finance/scheduled-operations/:operationId/payments/:paymentId', requireAuth, async (req, res) => {
   try {
     const { operationId, paymentId } = req.params;
+
+    const plannedOperation = await prisma.scheduled_operations.findUnique({ where: { id: operationId } });
+    if (plannedOperation?.paymentPlan) {
+      const result = await recordInstallmentPayment(prisma, operationId, { deleteId: paymentId });
+      state.scheduled = state.scheduled.map(row => row.id === operationId ? result.operation : row);
+      state.scheduledOperations = state.scheduledOperations.map(row => row.id === operationId ? result.operation : row);
+      debouncedSave();
+      return res.json({ success: true });
+    }
     
     // Get the payment to know how much to refund
     const payment = await prisma.scheduled_operation_payments.findUnique({
@@ -17262,6 +17275,9 @@ app.delete('/api/finance/scheduled-operations/:operationId/payments/:paymentId',
     res.json({ success: true });
   } catch (e) {
     console.error('❌ DELETE payment error:', e.message);
+    if (e instanceof InstallmentPlanError || e.code === 'P2034') {
+      return res.status(e.status || 409).json({ error: e instanceof InstallmentPlanError ? e.message : 'Paiement concurrent : actualisez puis réessayez.' });
+    }
     res.status(500).json({ error: e.message });
   }
 });

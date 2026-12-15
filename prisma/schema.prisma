@@ -1981,6 +1981,7 @@ model scheduled_operations {
   remainingTotalAmount         Float?
   estimatedEndDate             DateTime?
   paymentsCount                Int                            @default(0)
+  paymentPlan                  Json?
   scheduled_operation_payments scheduled_operation_payments[]
 }
 
