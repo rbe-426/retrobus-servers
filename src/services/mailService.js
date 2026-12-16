@@ -24,6 +24,29 @@ const SMTP_CONFIG = {
   requireTLS: true
 };
 
+function createImapClient(email, password) {
+  const client = new ImapFlow({
+    ...IMAP_CONFIG,
+    auth: { user: email, pass: password },
+  });
+  // EventEmitter errors are not caught by the request's async try/catch.
+  client.on('error', error => {
+    console.error('❌ Erreur connexion IMAP:', error.code || 'IMAP_ERROR', error.message);
+    client.close();
+  });
+  return client;
+}
+
+async function closeImapClient(client) {
+  try {
+    if (client.usable) await client.logout();
+  } catch (error) {
+    console.warn('⚠️ Fermeture IMAP interrompue:', error.code || 'IMAP_ERROR', error.message);
+  } finally {
+    client.close();
+  }
+}
+
 // Mapping des noms de dossiers (tentatives multiples pour compatibilité)
 const FOLDER_MAPPING = {
   'INBOX': ['INBOX'],
@@ -154,19 +177,14 @@ const activeSessions = new Map();
  * @param {string} password - Mot de passe (sera chiffré)
  */
 export async function createMailSession(userId, email, password) {
+  const client = createImapClient(email, password);
   try {
     console.log(`🔐 Tentative de connexion mail IMAP pour ${email}...`);
     console.log(`   Host: ${IMAP_CONFIG.host}:${IMAP_CONFIG.port}`);
     
     // Tester la connexion IMAP
-    const client = new ImapFlow({
-      ...IMAP_CONFIG,
-      auth: { user: email, pass: password }
-    });
-
     await client.connect();
     console.log(`✅ Connexion IMAP réussie pour ${email}`);
-    await client.logout();
 
     // Chiffrer le mot de passe avant stockage
     const encryptedPassword = encryptSensitiveData(password);
@@ -196,6 +214,8 @@ export async function createMailSession(userId, email, password) {
     }
     
     throw new Error(userMessage);
+  } finally {
+    await closeImapClient(client);
   }
 }
 
@@ -262,10 +282,7 @@ export function getSessionUserIdByEmail(email) {
 export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 0, query = '', filter = 'all') {
   const session = getMailSession(userId);
   
-  const client = new ImapFlow({
-    ...IMAP_CONFIG,
-    auth: { user: session.email, pass: session.password }
-  });
+  const client = createImapClient(session.email, session.password);
 
   try {
     await client.connect();
@@ -356,7 +373,7 @@ export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 
     console.error('Stack:', error.stack);
     throw new Error(`Impossible de lire les emails: ${error.message}`);
   } finally {
-    await client.logout();
+    await closeImapClient(client);
   }
 }
 
@@ -369,10 +386,7 @@ export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 
 export async function getUnreadCount(userId, folder = 'INBOX') {
   const session = getMailSession(userId);
   
-  const client = new ImapFlow({
-    ...IMAP_CONFIG,
-    auth: { user: session.email, pass: session.password }
-  });
+  const client = createImapClient(session.email, session.password);
 
   try {
     await client.connect();
@@ -394,7 +408,7 @@ export async function getUnreadCount(userId, folder = 'INBOX') {
     console.error('❌ Erreur comptage emails non lus:', error.message);
     throw new Error(`Impossible de compter les emails non lus: ${error.message}`);
   } finally {
-    await client.logout();
+    await closeImapClient(client);
   }
 }
 
@@ -404,15 +418,15 @@ export async function getUnreadCount(userId, folder = 'INBOX') {
  * @param {string} emailId - UID de l'email
  * @param {string} folder - Dossier IMAP
  */
-export async function getEmail(userId, emailId, folder = 'INBOX') {
+export async function getEmail(userId, emailId, folder = 'INBOX', { signal } = {}) {
   const session = getMailSession(userId);
   
-  const client = new ImapFlow({
-    ...IMAP_CONFIG,
-    auth: { user: session.email, pass: session.password }
-  });
+  const client = createImapClient(session.email, session.password);
+  const abort = () => client.close();
+  signal?.addEventListener('abort', abort, { once: true });
 
   try {
+    signal?.throwIfAborted();
     await client.connect();
     
     // Trouver le vrai nom du dossier
@@ -446,6 +460,7 @@ export async function getEmail(userId, emailId, folder = 'INBOX') {
       if (message.source) {
         try {
           const parsed = await simpleParser(message.source);
+          signal?.throwIfAborted();
           parsedMessage = parsed;
           
           // Récupérer le texte brut
@@ -490,11 +505,12 @@ export async function getEmail(userId, emailId, folder = 'INBOX') {
           console.log(`📄 Email parsé: ${body.length} caractères (text), ${htmlContent.length} caractères (html)`);
         } catch (parseError) {
           console.error('⚠️  Erreur parsing MIME:', parseError.message);
-          body = '(Erreur lors du décodage du message)';
+          throw new Error('Impossible de décoder le contenu du message.', { cause: parseError });
         }
       }
 
       // Marquer comme lu
+      signal?.throwIfAborted();
       try {
         await client.messageFlagsAdd(emailId, ['\\Seen'], { uid: true });
       } catch (e) {
@@ -525,15 +541,13 @@ export async function getEmail(userId, emailId, folder = 'INBOX') {
     console.error('Stack:', error.stack);
     throw new Error(`Impossible de lire l'email: ${error.message}`);
   } finally {
-    await client.logout();
+    signal?.removeEventListener('abort', abort);
+    await closeImapClient(client);
   }
 }
 
 async function appendSentCopy(session, mailData) {
-  const client = new ImapFlow({
-    ...IMAP_CONFIG,
-    auth: { user: session.email, pass: session.password }
-  });
+  const client = createImapClient(session.email, session.password);
 
   try {
     const rawTransporter = nodemailer.createTransport({
@@ -552,9 +566,7 @@ async function appendSentCopy(session, mailData) {
     console.warn('⚠️ Copie dans Envoyés impossible:', error.message);
     return { success: false, error: error.message };
   } finally {
-    if (client.usable) {
-      await client.logout().catch(() => {});
-    }
+    await closeImapClient(client);
   }
 }
 
@@ -626,15 +638,12 @@ export async function sendEmail(userId, mailOptions) {
 
 const withMailbox = async (userId, work) => {
   const session = getMailSession(userId);
-  const client = new ImapFlow({
-    ...IMAP_CONFIG,
-    auth: { user: session.email, pass: session.password }
-  });
+  const client = createImapClient(session.email, session.password);
   try {
     await client.connect();
     return await work(client);
   } finally {
-    if (client.usable) await client.logout().catch(() => {});
+    await closeImapClient(client);
   }
 };
 

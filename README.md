@@ -38,6 +38,21 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 - Vehicles: `GET /api/vehicles`, usages, maintenance, service schedule
 - Finance: stats, bank balance, transactions, scheduled-expenses, expense-reports
 
+## RetroMail connection errors
+
+Every ImapFlow client is created with an `error` event listener before connecting.
+Socket errors are logged and close only that IMAP connection, rejecting pending
+commands instead of becoming an unhandled EventEmitter error in the API process.
+Cleanup logs logout failures and always closes the socket without replacing the
+original operation error. This applies to reading, listing, unread counts,
+connection checks, sent copies and mailbox actions.
+
+Cancelling an email read in the browser also closes its server-side IMAP
+connection. Decoding errors return an explicit read failure, not a successful
+placeholder message. The reader displays the API error and offers a retry.
+If the hosting process still restarts, inspect its termination logs to distinguish
+IMAP errors from memory exhaustion or infrastructure restarts.
+
 ## Session connectivity
 
 The frontend distinguishes rejected credentials (401/403) from network failures,

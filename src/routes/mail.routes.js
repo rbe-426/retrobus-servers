@@ -625,6 +625,11 @@ router.get('/list', requireAuth, async (req, res) => {
  * Query params: folder (default: INBOX)
  */
 router.get('/read/:id', requireAuth, async (req, res) => {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.once('close', onClose);
   try {
     const userId = req.user.id;
     const emailId = req.params.id;
@@ -636,15 +641,19 @@ router.get('/read/:id', requireAuth, async (req, res) => {
       });
     }
 
-    const email = await getEmail(userId, emailId, folder);
+    const email = await getEmail(userId, emailId, folder, { signal: controller.signal });
+    if (controller.signal.aborted) return;
 
     res.json({
       success: true,
       email
     });
   } catch (error) {
+    if (controller.signal.aborted) return;
     console.error('Erreur lecture email:', error);
     res.status(500).json({ error: error.message });
+  } finally {
+    res.removeListener('close', onClose);
   }
 });
 
