@@ -20,6 +20,7 @@ import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
 import { installmentOperationData, InstallmentPlanError, recordInstallmentPayment } from './lib/installmentPlan.js';
+import { ExpenseAttachmentError, expenseAttachmentSchema, storeExpenseAttachment, loadExpenseAttachment, sendExpenseAttachment } from './lib/expenseAttachments.js';
 import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
 import { museumTeamDirectory } from './lib/museumTeam.js';
 import { museumPlanningReplacements, validMuseumPlanningCopy, swapMuseumPlanning } from './lib/museumPlanning.js';
@@ -165,15 +166,21 @@ const requireNdfManager = (req, res, next) => {
 };
 
 const transferProofUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, NDF_TRANSFER_PROOF_DIR),
-    filename: (_req, file, callback) => callback(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`)
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
     const allowedTypes = new Set(['application/pdf', 'image/jpeg', 'image/png']);
     callback(allowedTypes.has(file.mimetype) ? null : new Error('La preuve doit etre un PDF, JPG ou PNG.'), allowedTypes.has(file.mimetype));
   }
+});
+
+const expenseReceiptUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, callback) => {
+    const allowed = ['application/pdf', 'image/jpeg', 'image/png'].includes(file.mimetype);
+    callback(allowed ? null : new Error('Le justificatif doit être un PDF, JPG ou PNG.'), allowed);
+  },
 });
 
 const procedureDocumentUpload = multer({
@@ -554,6 +561,7 @@ const ensureExpenseReportColumns = async () => {
     ADD COLUMN IF NOT EXISTS "transferProofUploadedAt" TIMESTAMP(3),
     ADD COLUMN IF NOT EXISTS "transferProofUploadedBy" TEXT;
   `);
+  await prisma.$executeRawUnsafe(expenseAttachmentSchema);
   expenseReportColumnsEnsured = true;
 };
 
@@ -12314,13 +12322,27 @@ app.get(['/finance/expense-reports', '/api/finance/expense-reports'], requireAut
     res.json({ reports: visibleReports });
   } catch (e) {
     console.warn('⚠️ Failed to load expense reports from Prisma:', e.message);
-    const { eventId } = req.query;
-    let list = state.expenseReports;
-    if (eventId) list = list.filter(r => r.eventId === eventId);
-    res.json({ reports: list });
+    res.status(500).json({ error: 'Impossible de charger les notes de frais enregistrées.' });
   }
 });
-app.post(['/finance/expense-reports', '/api/finance/expense-reports'], requireAuth, uploadLimiter, upload.single('file'), async (req, res) => {
+app.get(['/finance/expense-reports/:id/attachment', '/api/finance/expense-reports/:id/attachment'], requireAuth, async (req, res) => {
+  try {
+    await ensureExpenseReportColumns();
+    const report = await prisma.finance_expense_reports.findUnique({ where: { id: req.params.id } });
+    if (!report) return res.status(404).json({ error: 'Note de frais introuvable.' });
+    const identifiers = [req.user.id, req.user.email].filter(Boolean);
+    if (!isNdfManager(req) && !identifiers.some(id => [report.userId, report.createdBy, report.requestedByEmail].includes(id))) {
+      return res.status(403).json({ error: 'Accès réservé au déposant et à la gestion des NDF.' });
+    }
+    const attachment = await loadExpenseAttachment(prisma, report, 'receipt', pathRoot);
+    if (!attachment) return res.status(404).json({ error: 'Justificatif ancien introuvable. Il doit être restauré depuis une sauvegarde ou déposé à nouveau.' });
+    return sendExpenseAttachment(res, attachment);
+  } catch (error) {
+    console.error('Expense attachment download failed:', error.message);
+    return res.status(500).json({ error: 'Impossible de consulter le justificatif.' });
+  }
+});
+app.post(['/finance/expense-reports', '/api/finance/expense-reports'], requireAuth, uploadLimiter, expenseReceiptUpload.single('file'), async (req, res) => {
   try {
     await ensureExpenseReportColumns();
     const { date, description, amount, status = 'open', planned = false, eventId } = req.body;
@@ -12333,7 +12355,7 @@ app.post(['/finance/expense-reports', '/api/finance/expense-reports'], requireAu
     
     const reportData = {
       id: reportId,
-      // type: type,  // TEMPORAIRE: désactivé car client Prisma pas à jour
+      type: type,
       userId: userId,
       createdBy: createdBy,
       date: date ? new Date(date) : new Date(),
@@ -12343,12 +12365,16 @@ app.post(['/finance/expense-reports', '/api/finance/expense-reports'], requireAu
       notes: notes,
       planned: planned === 'true' || planned === true,
       fileName: req.file?.originalname || null,
-      fileUrl: req.file ? `/uploads/${req.file.filename}` : null,
+      fileUrl: req.file ? `/api/finance/expense-reports/${reportId}/attachment` : null,
       eventId: eventId || null
     };
     
     // Save to Prisma
-    const saved = await prisma.finance_expense_reports.create({ data: reportData });
+    const saved = await prisma.$transaction(async tx => {
+      const created = await tx.finance_expense_reports.create({ data: reportData });
+      if (req.file) await storeExpenseAttachment(tx, reportId, 'receipt', req.file);
+      return created;
+    });
     
     // Also update memory (with type included)
     const report = {
@@ -12419,29 +12445,7 @@ app.post(['/finance/expense-reports', '/api/finance/expense-reports'], requireAu
     res.status(201).json({ report });
   } catch (e) {
     console.error('❌ POST /api/finance/expense-reports PRISMA ERROR:', e.message, e.code);
-    // Fallback: save to memory only
-    const userId = req.user?.id || req.user?.email || 'anonymous';
-    const createdBy = req.user?.name || req.user?.email || 'Anonymous';
-    const report = {
-      id: uid(),
-      userId: userId,
-      createdBy: createdBy,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      date: req.body.date || today(),
-      type: req.body.type || 'Note de frais avec justificatif',
-      description: req.body.description || '',
-      amount: Number(req.body.amount || 0),
-      status: req.body.status || 'open',
-      notes: req.body.notes || null,
-      planned: req.body.planned === 'true' || req.body.planned === true,
-      fileName: req.file?.originalname,
-      fileUrl: req.file ? `/uploads/${req.file.filename}` : '',
-      eventId: req.body.eventId || null
-    };
-    state.expenseReports.unshift(report);
-    debouncedSave();
-    res.status(201).json({ report });
+    res.status(500).json({ error: 'La note de frais et son justificatif n’ont pas été enregistrés. Conservez votre fichier et réessayez.' });
   }
 });
 app.post(['/finance/expense-reports/:id/transfer-proof', '/api/finance/expense-reports/:id/transfer-proof'], requireAuth, requireNdfManager, uploadLimiter, transferProofUpload.single('file'), async (req, res) => {
@@ -12449,50 +12453,45 @@ app.post(['/finance/expense-reports/:id/transfer-proof', '/api/finance/expense-r
 
   try {
     await ensureExpenseReportColumns();
-    const report = await prisma.finance_expense_reports.findUnique({ where: { id: req.params.id } });
-    if (!report) {
-      fs.unlink(req.file.path, () => {});
-      return res.status(404).json({ error: 'Note de frais introuvable.' });
-    }
-    if (String(report.status).toLowerCase() !== 'approved') {
-      fs.unlink(req.file.path, () => {});
-      return res.status(409).json({ error: 'La preuve ne peut etre deposee que pour une NDF acceptee.' });
-    }
-
-    if (report.transferProofStoredName) {
-      fs.unlink(path.join(NDF_TRANSFER_PROOF_DIR, report.transferProofStoredName), () => {});
-    }
-
-    const updated = await prisma.finance_expense_reports.update({
-      where: { id: report.id },
-      data: {
-        status: 'paid',
-        transferProofFileName: req.file.originalname,
-        transferProofStoredName: req.file.filename,
-        transferProofUploadedAt: new Date(),
-        transferProofUploadedBy: req.user.email,
-        updatedAt: new Date()
+    const updated = await prisma.$transaction(async tx => {
+      const report = await tx.finance_expense_reports.findUnique({ where: { id: req.params.id } });
+      if (!report) throw new ExpenseAttachmentError('Note de frais introuvable.', 404);
+      if (String(report.status).toLowerCase() !== 'approved') {
+        throw new ExpenseAttachmentError('La preuve ne peut être déposée que pour une NDF acceptée.', 409);
       }
-    });
+      await storeExpenseAttachment(tx, report.id, 'transfer-proof', req.file);
+      return tx.finance_expense_reports.update({
+        where: { id: report.id },
+        data: {
+          status: 'paid',
+          transferProofFileName: req.file.originalname,
+          transferProofStoredName: null,
+          transferProofUploadedAt: new Date(),
+          transferProofUploadedBy: req.user.email,
+          updatedAt: new Date()
+        }
+      });
+    }, { isolationLevel: 'Serializable' });
     state.expenseReports = state.expenseReports.map((item) => item.id === updated.id ? updated : item);
     debouncedSave();
     return res.json({ report: updated });
   } catch (error) {
-    fs.unlink(req.file.path, () => {});
     console.error('Transfer proof upload failed:', error.message);
-    return res.status(500).json({ error: 'Impossible d enregistrer la preuve de virement.' });
+    return res.status(error instanceof ExpenseAttachmentError ? error.status : 500).json({
+      error: error instanceof ExpenseAttachmentError ? error.message : 'Impossible d’enregistrer la preuve de virement. Le paiement n’a pas été validé.',
+    });
   }
 });
 app.get(['/finance/expense-reports/:id/transfer-proof', '/api/finance/expense-reports/:id/transfer-proof'], requireAuth, requireNdfManager, async (req, res) => {
   try {
     await ensureExpenseReportColumns();
     const report = await prisma.finance_expense_reports.findUnique({ where: { id: req.params.id } });
-    if (!report?.transferProofStoredName || !report.transferProofFileName) {
+    if (!report) {
       return res.status(404).json({ error: 'Aucune preuve de virement disponible.' });
     }
-    const filePath = path.join(NDF_TRANSFER_PROOF_DIR, report.transferProofStoredName);
-    if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Fichier de preuve introuvable.' });
-    return res.download(filePath, report.transferProofFileName);
+    const attachment = await loadExpenseAttachment(prisma, report, 'transfer-proof', pathRoot);
+    if (!attachment) return res.status(404).json({ error: 'Preuve ancienne introuvable. Restaurez le fichier depuis une sauvegarde.' });
+    return sendExpenseAttachment(res, attachment);
   } catch (error) {
     console.error('Transfer proof download failed:', error.message);
     return res.status(500).json({ error: 'Impossible de consulter la preuve de virement.' });

@@ -38,6 +38,34 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 - Vehicles: `GET /api/vehicles`, usages, maintenance, service schedule
 - Finance: stats, bank balance, transactions, scheduled-expenses, expense-reports
 
+## Expense report attachments
+
+Receipts and transfer proofs are stored as bytes in PostgreSQL
+(`finance_expense_attachments`), not in server memory or ephemeral upload folders.
+Creating a report and storing its receipt is atomic; accepting a transfer proof
+and marking the report paid is also atomic. A database failure returns an error,
+never a memory-only success. Include this table in database backups.
+
+Apply `20261216130000_persist_expense_attachments` with `npx prisma migrate deploy`
+and regenerate Prisma before deployment. The existing NDF schema initializer
+also creates the table if necessary. Only attachment download routes read bytes;
+report lists contain metadata only.
+
+The authenticated `/api/finance/expense-reports/:id/attachment` route is available
+to the depositor and NDF managers. The `/transfer-proof` route remains manager-only.
+The frontend loads files with the API origin and bearer token, showing PDFs/images
+in a modal with a download action rather than opening a relative `/uploads` URL.
+
+Before removing an old server or its uploads, run from the API directory:
+`node scripts/archive-expense-attachments.mjs` for a read-only inventory, then
+`node scripts/archive-expense-attachments.mjs --apply` to archive available legacy
+files into the database. Existing originals are never removed. Downloading a
+legacy file also archives it before serving it. Missing originals are reported
+explicitly and require recovery from an upload backup or the depositor; database
+metadata alone cannot reconstruct a lost file.
+
+Validate with `node --test tests/expenseAttachments.test.js`.
+
 ## Installment documents
 
 Finance > Echeanciers > Nouvel echeancier opens a three-step editor: parties,
