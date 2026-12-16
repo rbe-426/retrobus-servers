@@ -40,6 +40,25 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 
 ## RetroMail connection errors
 
+Opening a message fetches its envelope, MIME structure and bounded text parts
+(50 KB plain text / 100 KB HTML), never its full source or attachment buffers.
+IMAP `download` decodes text transfer encoding/charset with a byte limit before
+buffering. Oversized HTML is not returned as broken markup: the UI shows text,
+a truncation notice and an authenticated download of the original EML.
+
+Attachment metadata contains the mailbox, message UID and MIME part number.
+`GET /api/mail/attachment/:id/:part?folder=...` streams the requested file from
+the authenticated user's IMAP session with backpressure; `part=source` downloads
+the original EML. Preview, download and forwarding load attachments on demand.
+Whole-message forwarding loads every attachment sequentially and fails explicitly
+if any is unavailable instead of silently omitting it. Embedded CID images remain
+available as attachments, without automatically embedding base64 in the reader.
+No message or attachment is deleted or modified by downloading.
+
+The frontend no longer allocates unreleased blob URLs for every attachment on
+each render. Download URLs are created only on click and revoked afterwards.
+Sent-folder listings fetch selected headers rather than full message sources.
+
 Every ImapFlow client is created with an `error` event listener before connecting.
 Socket errors are logged and close only that IMAP connection, rejecting pending
 commands instead of becoming an unhandled EventEmitter error in the API process.

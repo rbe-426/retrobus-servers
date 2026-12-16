@@ -334,13 +334,13 @@ export async function listEmails(userId, folder = 'INBOX', limit = 50, offset = 
       for await (let msg of client.fetch(range, {
         envelope: true,
         bodyStructure: true,
-        source: folder === 'SENT',
+        headers: folder === 'SENT' ? ['to', 'cc', 'x-retromail-bcc'] : false,
         flags: true,
         uid: true
       }, byUid ? { uid: true } : undefined)) {
-        const sourceTo = folder === 'SENT' ? getMessageHeader(msg.source, 'to') : '';
-        const sourceCc = folder === 'SENT' ? getMessageHeader(msg.source, 'cc') : '';
-        const sourceBcc = folder === 'SENT' ? getMessageHeader(msg.source, 'x-retromail-bcc') : '';
+        const sourceTo = folder === 'SENT' ? getMessageHeader(msg.headers, 'to') : '';
+        const sourceCc = folder === 'SENT' ? getMessageHeader(msg.headers, 'cc') : '';
+        const sourceBcc = folder === 'SENT' ? getMessageHeader(msg.headers, 'x-retromail-bcc') : '';
         messages.push({
           id: msg.uid,
           from: msg.envelope.from?.[0]?.address || 'Inconnu',
