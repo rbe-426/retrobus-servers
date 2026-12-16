@@ -43,6 +43,10 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 Finance > Echeanciers > Nouvel echeancier opens a three-step editor: parties,
 dated installments, then payment terms/conditions and a sandboxed HTML preview.
 The quote header is reused, with the same two logos and print/PDF helper.
+The printable layout reduces spacing automatically from 10 installments onward,
+targeting 15 installments on one A4 page with short payment terms and conditions.
+Long conditions and larger schedules continue onto additional pages without
+clipping content or reducing the text size.
 The original recurring-operation form remains available.
 
 Apply `20261215160000_add_installment_plan` using `npx prisma migrate deploy`,
