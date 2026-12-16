@@ -5,6 +5,7 @@
 import express from 'express';
 import { PrismaClient } from '@prisma/client';
 import { randomBytes } from 'crypto';
+import { pipeline } from 'node:stream/promises';
 import {
   createMailSession,
   getMailSession,
@@ -12,6 +13,7 @@ import {
   hasMailSession,
   listEmails,
   getEmail,
+  downloadEmailFile,
   sendEmail,
   deleteEmail,
   moveEmail,
@@ -652,6 +654,34 @@ router.get('/read/:id', requireAuth, async (req, res) => {
     if (controller.signal.aborted) return;
     console.error('Erreur lecture email:', error);
     res.status(500).json({ error: error.message });
+  } finally {
+    res.removeListener('close', onClose);
+  }
+});
+
+router.get('/attachment/:id/:part', requireAuth, async (req, res) => {
+  if (!/^[1-9]\d*$/.test(req.params.id) || !/^(?:source|[1-9]\d*(?:\.[1-9]\d*)*)$/.test(req.params.part)) {
+    return res.status(400).json({ error: 'Identifiant de message ou de pièce jointe invalide.' });
+  }
+  if (!hasMailSession(req.user.id)) return res.status(401).json({ error: 'Session mail non active. Veuillez vous reconnecter.' });
+  const controller = new AbortController();
+  const onClose = () => { if (!res.writableEnded) controller.abort(); };
+  res.once('close', onClose);
+  try {
+    await downloadEmailFile(req.user.id, req.params.id, String(req.query.folder || 'INBOX'), req.params.part, async ({ meta, content }) => {
+      const filename = meta.filename || (req.params.part === 'source' ? `message-${req.params.id}.eml` : 'piece-jointe');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/'/g, '%27')}`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      await pipeline(content, res, { signal: controller.signal });
+    }, { signal: controller.signal });
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      console.error('Erreur téléchargement pièce jointe IMAP:', error.message);
+      if (!res.headersSent && !res.destroyed) res.status(502).json({ error: 'Téléchargement impossible. Réessayez sans fermer votre session mail.' });
+      else if (!res.destroyed) res.destroy();
+    }
   } finally {
     res.removeListener('close', onClose);
   }

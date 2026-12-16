@@ -5,7 +5,6 @@
 
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
-import { simpleParser } from 'mailparser';
 import { encryptSensitiveData, decryptSensitiveData } from '../security.js';
 import { findMatchingMailUids, hasMailAttachments } from './mailFilters.js';
 
@@ -412,6 +411,45 @@ export async function getUnreadCount(userId, folder = 'INBOX') {
   }
 }
 
+function getMailParts(structure) {
+  const text = [];
+  const attachments = [];
+  const visit = node => {
+    if (!node) return;
+    const type = String(node.type || 'application/octet-stream').toLowerCase();
+    const filename = node.dispositionParameters?.filename || node.parameters?.name;
+    const attached = String(node.disposition || '').toLowerCase() === 'attachment' || Boolean(filename) || type === 'message/rfc822';
+    if (node.childNodes?.length && !attached) {
+      node.childNodes.forEach(visit);
+    } else if (!attached && ['text/plain', 'text/html'].includes(type)) {
+      text.push({ part: node.part || '1', type });
+    } else {
+      attachments.push({
+        part: node.part || '1',
+        filename: filename || `piece-${node.part || '1'}${type === 'message/rfc822' ? '.eml' : ''}`,
+        contentType: type,
+        size: node.size || 0,
+        cid: node.id ? String(node.id).replace(/^<|>$/g, '') : null,
+      });
+    }
+  };
+  visit(structure);
+  return { text, attachments };
+}
+
+async function readMailText(client, uid, part, maxBytes) {
+  const download = await client.download(uid, part, { uid: true, maxBytes: maxBytes + 1, chunkSize: 16384 });
+  if (!download.content) throw new Error('Contenu du message introuvable.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of download.content) {
+    chunks.push(chunk);
+    size += chunk.length;
+  }
+  const data = Buffer.concat(chunks, size);
+  return { text: data.subarray(0, maxBytes).toString('utf8'), truncated: size > maxBytes };
+}
+
 /**
  * Récupérer le contenu d'un email
  * @param {string} userId - ID utilisateur
@@ -437,11 +475,11 @@ export async function getEmail(userId, emailId, folder = 'INBOX', { signal } = {
     try {
       console.log(`📖 Lecture email UID ${emailId} dans ${realFolder}...`);
       
-      // Récupérer l'email complet
+      // Fetch metadata only: full sources can contain many large attachments.
       const message = await client.fetchOne(emailId, {
         envelope: true,
         bodyStructure: true,
-        source: true,  // Récupérer le source complet
+        headers: ['x-retromail-bcc'],
         flags: true,
         uid: true
       }, { uid: true });  // Spécifier que emailId est un UID
@@ -450,64 +488,36 @@ export async function getEmail(userId, emailId, folder = 'INBOX', { signal } = {
         throw new Error('Email non trouvé');
       }
 
-      // Parser l'email avec mailparser pour décoder MIME, quoted-printable, base64, etc.
       let body = '';
-      let textContent = '';
       let htmlContent = '';
-      let attachments = [];
-      let parsedMessage = null;
-      
-      if (message.source) {
-        try {
-          const parsed = await simpleParser(message.source);
-          signal?.throwIfAborted();
-          parsedMessage = parsed;
-          
-          // Récupérer le texte brut
-          if (parsed.text) {
-            textContent = parsed.text.trim();
-            body = textContent;
-          }
-          
-          // Récupérer le HTML
-          if (parsed.html) {
-            htmlContent = parsed.html;
-            // Si pas de texte, extraire du HTML
-            if (!body) {
-              body = htmlContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-            }
-          } else if (parsed.textAsHtml) {
-            htmlContent = parsed.textAsHtml;
-          }
-          
-          // Extraire les pièces jointes
-          if (parsed.attachments && parsed.attachments.length > 0) {
-            attachments = parsed.attachments.map((att) => ({
-              filename: att.filename || 'fichier_sans_nom',
-              contentType: att.contentType || 'application/octet-stream',
-              size: att.size || (att.content ? att.content.length : 0),
-              // Convertir en base64 pour transmission au frontend
-              content: att.content ? att.content.toString('base64') : null,
-              // L'ID pour référence
-              cid: att.cid || null
-            }));
-            console.log(`📎 ${attachments.length} pièce(s) jointe(s) extraite(s)`);
-          }
-          
-          // Limiter à 50KB
-          if (body.length > 50000) {
-            body = body.substring(0, 50000) + '\n\n[... Message tronqué ...]';
-          }
-          if (htmlContent.length > 100000) {
-            htmlContent = htmlContent.substring(0, 100000) + '\n\n<!-- Message tronqué -->';
-          }
-          
-          console.log(`📄 Email parsé: ${body.length} caractères (text), ${htmlContent.length} caractères (html)`);
-        } catch (parseError) {
-          console.error('⚠️  Erreur parsing MIME:', parseError.message);
-          throw new Error('Impossible de décoder le contenu du message.', { cause: parseError });
+      let bodyTruncated = false;
+      let htmlTruncated = false;
+      const parts = getMailParts(message.bodyStructure);
+      if (!message.bodyStructure) throw new Error('Structure du message indisponible.');
+      for (const part of parts.text) {
+        signal?.throwIfAborted();
+        const isHtml = part.type === 'text/html';
+        const current = isHtml ? htmlContent : body;
+        const remaining = (isHtml ? 100000 : 50000) - Buffer.byteLength(current);
+        if (remaining <= 1) {
+          if (isHtml) htmlTruncated = true;
+          else bodyTruncated = true;
+          continue;
+        }
+        const result = await readMailText(client, emailId, part.part, remaining - 1);
+        if (isHtml) {
+          htmlContent += `${result.text}\n`;
+          htmlTruncated ||= result.truncated;
+        } else {
+          body += `${result.text}\n`;
+          bodyTruncated ||= result.truncated;
         }
       }
+      if (!body) body = htmlContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50000);
+      // Do not send an HTML fragment cut in the middle of a tag or inline image.
+      if (htmlTruncated) htmlContent = '';
+      const attachments = parts.attachments.map(attachment => ({ ...attachment, messageId: message.uid, folder }));
+      console.log(`📄 Email lu sans charger les PJ : ${Buffer.byteLength(body)} octets texte, ${Buffer.byteLength(htmlContent)} octets HTML, ${attachments.length} PJ disponibles à la demande`);
 
       // Marquer comme lu
       signal?.throwIfAborted();
@@ -521,15 +531,16 @@ export async function getEmail(userId, emailId, folder = 'INBOX', { signal } = {
 
       return {
         id: message.uid,
-        from: parsedMessage?.from?.value?.[0]?.address || message.envelope.from?.[0]?.address || 'Inconnu',
-        fromName: parsedMessage?.from?.value?.[0]?.name || message.envelope.from?.[0]?.name || '',
-        to: formatAddressList(parsedMessage?.to?.value || message.envelope.to),
-        cc: formatAddressList(parsedMessage?.cc?.value || message.envelope.cc),
-        bcc: getMessageHeader(message.source, 'x-retromail-bcc'),
+        from: message.envelope.from?.[0]?.address || 'Inconnu',
+        fromName: message.envelope.from?.[0]?.name || '',
+        to: formatAddressList(message.envelope.to),
+        cc: formatAddressList(message.envelope.cc),
+        bcc: getMessageHeader(message.headers, 'x-retromail-bcc') || formatAddressList(message.envelope.bcc),
         subject: message.envelope.subject || '(Sans objet)',
         date: message.envelope.date,
         body: body,
         html: htmlContent || null,
+        bodyTruncated: bodyTruncated || htmlTruncated,
         read: true,
         attachments: attachments
       };
@@ -636,16 +647,35 @@ export async function sendEmail(userId, mailOptions) {
   }
 }
 
-const withMailbox = async (userId, work) => {
+const withMailbox = async (userId, work, { signal } = {}) => {
   const session = getMailSession(userId);
   const client = createImapClient(session.email, session.password);
+  const abort = () => client.close();
+  signal?.addEventListener('abort', abort, { once: true });
   try {
+    signal?.throwIfAborted();
     await client.connect();
     return await work(client);
   } finally {
+    signal?.removeEventListener('abort', abort);
     await closeImapClient(client);
   }
 };
+
+export async function downloadEmailFile(userId, emailId, folder, part, consume, { signal } = {}) {
+  return withMailbox(userId, async client => {
+    const realFolder = await findFolderName(client, folder);
+    const lock = await client.getMailboxLock(realFolder, { readonly: true });
+    try {
+      const download = await client.download(emailId, part === 'source' ? undefined : part, { uid: true, chunkSize: 65536 });
+      if (!download.content) throw new Error('Pièce jointe introuvable.');
+      // The consumer must finish streaming before releasing the mailbox/connection.
+      await consume(download);
+    } finally {
+      lock.release();
+    }
+  }, { signal });
+}
 
 /**
  * Supprimer un email : déplacé vers la corbeille, ou supprimé définitivement
