@@ -9,6 +9,8 @@ import {
 } from '../src/lib/installmentPlan.js';
 import { nextPlannedInstallment, renderInstallmentPlan } from '../../src/lib/installmentTemplate.js';
 import { DEFAULT_TEMPLATE, renderQuoteHeader, renderTemplate, toPreviewDocument } from '../../src/lib/quoteTemplate.js';
+import * as frontendRules from '../../src/lib/installmentPlan.js';
+import * as apiRules from '../src/lib/installmentPlan.js';
 
 const example = () => ({
   version: 1, reference: 'ECH-TEST', date: '2026-12-15', debtor: 'Association test',
@@ -16,6 +18,37 @@ const example = () => ({
   purpose: 'Règlement facture F-42', payment: 'Virement avec référence ECH-TEST',
   conditions: 'Condition personnalisée\nDeuxième ligne', totalAmount: '100.00',
   installments: monthlyInstallments('100', 3, '2028-01-31'),
+});
+
+test('independent frontend rules match API calculations, normalization and validation errors', () => {
+  const outcome = (rules, method, args) => {
+    try { return { value: rules[method](...args) }; }
+    catch (error) {
+      assert.ok(error instanceof rules.InstallmentPlanError);
+      return { error: error.message, status: error.status };
+    }
+  };
+  const cases = [
+    ['monthlyInstallments', ['100', 3, '2028-01-31']],
+    ['monthlyInstallments', ['1500', 15, '2027-01-31']],
+    ['monthlyInstallments', ['0,02', 2, '2027-01-31']],
+    ['monthlyInstallments', ['0.01', 2, '2028-01-01']],
+    ['monthlyInstallments', ['100', 1.5, '2028-01-01']],
+    ['monthlyInstallments', ['100', 3, '2028-02-30']],
+    ['monthlyInstallments', ['100', 2, '9999-12-01']],
+    ['installmentCents', ['1.001']],
+    ['installmentCents', ['9007199254740991']],
+    ['normalizeInstallmentPlan', [example()]],
+    ['normalizeInstallmentPlan', [{ ...example(), conditions: '  Accord\npersonnalisé  ', totalAmount: '100,00' }]],
+    ['normalizeInstallmentPlan', [{ ...example(), creditor: '' }]],
+    ['normalizeInstallmentPlan', [{ ...example(), totalAmount: '99.99' }]],
+    ['normalizeInstallmentPlan', [{ ...example(), installments: [] }]],
+    ['normalizeInstallmentPlan', [{ ...example(), installments: [...example().installments].reverse() }]],
+    ['normalizeInstallmentPlan', [{ ...example(), conditions: 'x'.repeat(20001) }]],
+  ];
+  for (const [method, args] of cases) {
+    assert.deepEqual(outcome(frontendRules, method, args), outcome(apiRules, method, args), method);
+  }
 });
 
 test('monthly split preserves every cent and month-end dates, including leap years', () => {

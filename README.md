@@ -58,10 +58,13 @@ POST/PUT `/api/finance/scheduled-operations` accepts `{ paymentPlan }`; the serv
 derives the accounting fields, never trusting client-supplied balances.
 Storage errors are explicit, not acknowledged with an in-memory-only success.
 
-The pure validation/monthly-split module in `src/lib/installmentPlan.js` is also
-imported by the frontend to keep cents, month ends and date validation identical.
-The API submodule must be present for frontend builds. No frontend or browser
-dependency is imported by the server.
+The frontend keeps its own pure validation/monthly-split module in
+`Interne/src/lib/installmentPlan.js`, matching the API rules in
+`src/lib/installmentPlan.js`. Keep both implementations aligned when changing
+these rules; parity tests cover calculations, normalization and rejected input.
+Frontend builds (including Vercel) do not require the API submodule.
+The server still validates all incoming plans independently and imports no
+frontend or browser dependencies.
 The Vite development proxy excludes this one source-module URL from `/api`
 forwarding; actual API requests continue to use the configured proxy.
 
