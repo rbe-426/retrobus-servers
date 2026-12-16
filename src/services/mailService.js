@@ -501,7 +501,7 @@ export async function getEmail(userId, emailId, folder = 'INBOX', { signal } = {
         signal?.throwIfAborted();
         const isHtml = part.type === 'text/html';
         const current = isHtml ? htmlContent : body;
-        const remaining = (isHtml ? 100000 : 50000) - Buffer.byteLength(current);
+        const remaining = (isHtml ? 5 * 1024 * 1024 : 1024 * 1024) - Buffer.byteLength(current);
         if (remaining <= 1) {
           if (isHtml) htmlTruncated = true;
           else bodyTruncated = true;
@@ -516,7 +516,7 @@ export async function getEmail(userId, emailId, folder = 'INBOX', { signal } = {
           bodyTruncated ||= result.truncated;
         }
       }
-      if (!body) body = htmlContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50000);
+      if (!body) body = htmlContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1024 * 1024);
       // Do not send an HTML fragment cut in the middle of a tag or inline image.
       if (htmlTruncated) htmlContent = '';
       const attachments = parts.attachments.map(attachment => ({ ...attachment, messageId: message.uid, folder }));

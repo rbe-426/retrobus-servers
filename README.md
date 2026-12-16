@@ -41,7 +41,7 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 ## RetroMail connection errors
 
 Opening a message fetches its envelope, MIME structure and bounded text parts
-(50 KB plain text / 100 KB HTML), never its full source or attachment buffers.
+(1 MiB plain text / 5 MiB HTML), never its full source or attachment buffers.
 IMAP `download` decodes text transfer encoding/charset with a byte limit before
 buffering. Oversized HTML is not returned as broken markup: the UI shows text,
 a truncation notice and an authenticated download of the original EML.
@@ -51,12 +51,16 @@ Attachment metadata contains the mailbox, message UID and MIME part number.
 the authenticated user's IMAP session with backpressure; `part=source` downloads
 the original EML. Preview, download and forwarding load attachments on demand.
 Whole-message forwarding loads every attachment sequentially and fails explicitly
-if any is unavailable instead of silently omitting it. Embedded CID images remain
-available as attachments, without automatically embedding base64 in the reader.
+if any is unavailable instead of silently omitting it. Referenced embedded CID
+images load automatically in the reader through authenticated attachment downloads,
+one at a time to avoid concurrent IMAP connections. Browser blob URLs are released
+when leaving the message; image buffers are never embedded in the API JSON.
+There is no informational banner for inline images; the truncation notice is
+reserved for messages actually exceeding the text limits.
 No message or attachment is deleted or modified by downloading.
 
 The frontend no longer allocates unreleased blob URLs for every attachment on
-each render. Download URLs are created only on click and revoked afterwards.
+each render. Manual download URLs are created only on click and revoked afterwards.
 Sent-folder listings fetch selected headers rather than full message sources.
 
 Messages with multiple attachments offer "Télécharger toutes les PJ en ZIP".
