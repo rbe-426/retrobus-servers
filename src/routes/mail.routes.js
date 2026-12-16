@@ -14,6 +14,7 @@ import {
   listEmails,
   getEmail,
   downloadEmailFile,
+  downloadEmailZip,
   sendEmail,
   deleteEmail,
   moveEmail,
@@ -654,6 +655,31 @@ router.get('/read/:id', requireAuth, async (req, res) => {
     if (controller.signal.aborted) return;
     console.error('Erreur lecture email:', error);
     res.status(500).json({ error: error.message });
+  } finally {
+    res.removeListener('close', onClose);
+  }
+});
+
+router.get('/attachments/:id/zip', requireAuth, async (req, res) => {
+  if (!/^[1-9]\d*$/.test(req.params.id)) return res.status(400).json({ error: 'Identifiant de message invalide.' });
+  if (!hasMailSession(req.user.id)) return res.status(401).json({ error: 'Session mail non active. Veuillez vous reconnecter.' });
+  const controller = new AbortController();
+  const onClose = () => { if (!res.writableEnded) controller.abort(); };
+  res.once('close', onClose);
+  try {
+    await downloadEmailZip(req.user.id, req.params.id, String(req.query.folder || 'INBOX'), async archive => {
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="retromail-${req.params.id}-pieces-jointes.zip"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      await pipeline(archive, res, { signal: controller.signal });
+    }, { signal: controller.signal });
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      console.error('Erreur téléchargement ZIP IMAP:', error.message);
+      if (!res.headersSent && !res.destroyed) res.status(502).json({ error: 'Impossible de créer le ZIP complet. Réessayez ; les pièces jointes originales sont conservées.' });
+      else if (!res.destroyed) res.destroy();
+    }
   } finally {
     res.removeListener('close', onClose);
   }

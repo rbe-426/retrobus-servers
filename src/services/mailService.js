@@ -5,6 +5,9 @@
 
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
+import archiver from 'archiver';
+import { once } from 'node:events';
+import path from 'node:path';
 import { encryptSensitiveData, decryptSensitiveData } from '../security.js';
 import { findMatchingMailUids, hasMailAttachments } from './mailFilters.js';
 
@@ -671,6 +674,72 @@ export async function downloadEmailFile(userId, emailId, folder, part, consume, 
       if (!download.content) throw new Error('Pièce jointe introuvable.');
       // The consumer must finish streaming before releasing the mailbox/connection.
       await consume(download);
+    } finally {
+      lock.release();
+    }
+  }, { signal });
+}
+
+function zipAttachmentName(filename, index, usedNames) {
+  let name = String(filename || '').split(/[\\/]/).pop()
+    .replace(/[<>:"|?*\u0000-\u001f\u007f]/g, '_')
+    .replace(/^\.+/, '').replace(/[. ]+$/, '').slice(0, 180).replace(/[. ]+$/, '');
+  if (!name) name = `piece-jointe-${index + 1}`;
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = `_${name}`;
+  const extension = path.extname(name);
+  const stem = name.slice(0, name.length - extension.length);
+  let candidate = name;
+  let suffix = 2;
+  while (usedNames.has(candidate.toLowerCase())) candidate = `${stem} (${suffix++})${extension}`;
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function downloadEmailZip(userId, emailId, folder, consume, { signal } = {}) {
+  return withMailbox(userId, async client => {
+    const realFolder = await findFolderName(client, folder);
+    const lock = await client.getMailboxLock(realFolder, { readonly: true });
+    try {
+      const message = await client.fetchOne(emailId, { bodyStructure: true }, { uid: true });
+      if (!message?.bodyStructure) throw new Error('Message introuvable ou structure indisponible.');
+      const { attachments } = getMailParts(message.bodyStructure);
+      if (!attachments.length) throw new Error('Ce message ne contient aucune pièce jointe.');
+
+      const archive = archiver('zip', { zlib: { level: 6 } });
+      archive.on('warning', error => archive.destroy(error));
+      const abort = () => archive.destroy(new Error('Téléchargement ZIP interrompu.'));
+      signal?.addEventListener('abort', abort, { once: true });
+      const output = consume(archive);
+      // Observe output failures immediately, including while waiting for IMAP.
+      output.catch(error => {
+        archive.destroy(error);
+        client.close();
+      });
+      try {
+        const names = new Set();
+        for (const [index, attachment] of attachments.entries()) {
+          signal?.throwIfAborted();
+          if (archive.destroyed) throw new Error('Téléchargement ZIP interrompu.');
+          const { content, meta } = await client.download(emailId, attachment.part, { uid: true, chunkSize: 65536 });
+          if (!content) throw new Error(`Pièce jointe ${index + 1} introuvable : archive annulée.`);
+          if (signal?.aborted || archive.destroyed) {
+            content.destroy();
+            throw new Error('Téléchargement ZIP interrompu.');
+          }
+          const entry = once(archive, 'entry', { signal });
+          archive.append(content, { name: zipAttachmentName(meta.filename || attachment.filename, index, names) });
+          // One IMAP stream at a time, respecting ZIP/HTTP backpressure.
+          await entry;
+        }
+        await archive.finalize();
+        await output;
+      } catch (error) {
+        archive.destroy(error);
+        await Promise.allSettled([output]);
+        throw error;
+      } finally {
+        signal?.removeEventListener('abort', abort);
+      }
     } finally {
       lock.release();
     }

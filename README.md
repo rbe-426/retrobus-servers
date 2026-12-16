@@ -59,6 +59,16 @@ The frontend no longer allocates unreleased blob URLs for every attachment on
 each render. Download URLs are created only on click and revoked afterwards.
 Sent-folder listings fetch selected headers rather than full message sources.
 
+Messages with multiple attachments offer "Télécharger toutes les PJ en ZIP".
+The authenticated `/api/mail/attachments/:id/zip?folder=...` endpoint streams a
+ZIP using `archiver`, reading one IMAP attachment at a time with backpressure.
+Names are flattened, made filesystem-safe and deduplicated case-insensitively.
+Inline attachments are included, just like the attachment list. No source file
+is removed. A missing file or interrupted stream aborts the archive rather than
+silently returning a ZIP with missing entries. The browser downloads the ZIP
+only after its response completes. Deploy API dependencies from the updated
+lockfile together with the frontend; no migration is needed.
+
 Every ImapFlow client is created with an `error` event listener before connecting.
 Socket errors are logged and close only that IMAP connection, rejecting pending
 commands instead of becoming an unhandled EventEmitter error in the API process.
