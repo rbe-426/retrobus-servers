@@ -38,6 +38,21 @@ Invoke-RestMethod -Uri http://localhost:4000/api/vehicles -Headers @{ Authorizat
 - Vehicles: `GET /api/vehicles`, usages, maintenance, service schedule
 - Finance: stats, bank balance, transactions, scheduled-expenses, expense-reports
 
+## Session connectivity
+
+The frontend distinguishes rejected credentials (401/403) from network failures,
+timeouts and server errors. Temporary failures keep the stored credentials,
+show a warning and do not trigger refresh-token requests or logout. Concurrent
+session checks and token refreshes are coalesced; automatic retries are throttled
+for 30 seconds after a failure. Manual retry and the browser `online` event bypass
+that delay. Retaining credentials does not validate a session or grant API access.
+
+Both `https://www.retrobus-interne.fr` and `https://retrobus-interne.fr` are already
+allowed by the API CORS middleware. Missing CORS headers alongside connection
+resets can come from an unavailable upstream or a hosting error response. Check
+Railway service/startup logs and network availability before changing the origin
+allowlist; frontend error handling cannot restore an unavailable API.
+
 ## Expense report attachments
 
 Receipts and transfer proofs are stored as bytes in PostgreSQL
@@ -68,6 +83,23 @@ explicitly and require recovery from an upload backup or the depositor; database
 metadata alone cannot reconstruct a lost file.
 
 Validate with `node --test tests/expenseAttachments.test.js`.
+
+### Returning a report for correction
+
+NDF managers can return pending or approved/unpaid reports with a required reason
+(maximum 2,000 characters). `returned` is separate from a final refusal (`closed`).
+The depositor sees the reason and can correct the type, description, amount, date,
+notes and optional receipt in "Corriger et renvoyer". Submitting
+`POST /api/finance/expense-reports/:id/resubmit` atomically returns it to `open`.
+Only its owner can resubmit, and only while the report is still returned/unpaid.
+The last return reason remains visible after resubmission.
+
+A replacement receipt archives the previous bytes under a unique
+`receipt-history-*` kind rather than deleting them. Apply
+`20261216131500_expense_receipt_history` before using replacements.
+All versions are included in the existing attachment backup/restore.
+Paid reports are locked; legacy status routes use the same manager/transition
+checks instead of changing memory-only state.
 
 ## Installment documents
 

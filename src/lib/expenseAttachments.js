@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 export class ExpenseAttachmentError extends Error {
   constructor(message, status) {
@@ -11,7 +12,7 @@ export class ExpenseAttachmentError extends Error {
 export const expenseAttachmentSchema = `
   CREATE TABLE IF NOT EXISTS "finance_expense_attachments" (
     "reportId" TEXT NOT NULL REFERENCES "finance_expense_reports"("id") ON DELETE CASCADE,
-    "kind" TEXT NOT NULL CHECK ("kind" IN ('receipt', 'transfer-proof')),
+    "kind" TEXT NOT NULL CHECK ("kind" IN ('receipt', 'transfer-proof') OR "kind" LIKE 'receipt-history-%'),
     "fileName" TEXT NOT NULL,
     "mimeType" TEXT NOT NULL,
     "data" BYTEA NOT NULL,
@@ -19,6 +20,25 @@ export const expenseAttachmentSchema = `
     PRIMARY KEY ("reportId", "kind")
   );
 `;
+
+export const expenseAttachmentHistorySchema = `
+  ALTER TABLE "finance_expense_attachments"
+    DROP CONSTRAINT IF EXISTS "finance_expense_attachments_kind_check";
+  ALTER TABLE "finance_expense_attachments"
+    ADD CONSTRAINT "finance_expense_attachments_kind_check"
+    CHECK ("kind" IN ('receipt', 'transfer-proof') OR "kind" LIKE 'receipt-history-%');
+`;
+
+export async function replaceExpenseReceipt(tx, report, file, root) {
+  // Archive the previous bytes before selecting the new receipt; caller owns the transaction.
+  await loadExpenseAttachment(tx, report, 'receipt', root);
+  const historyKind = `receipt-history-${randomUUID()}`;
+  await tx.$executeRaw`
+    UPDATE "finance_expense_attachments" SET "kind" = ${historyKind}
+    WHERE "reportId" = ${report.id} AND "kind" = 'receipt'
+  `;
+  await storeExpenseAttachment(tx, report.id, 'receipt', file);
+}
 
 export function expenseAttachmentType(data) {
   if (data.subarray(0, 5).toString() === '%PDF-') return 'application/pdf';

@@ -60,7 +60,7 @@ function routes() {
   const handlers = new Map();
   const state = { expenseReports: [], notifications: [] };
   const start = server.indexOf("app.get(['/finance/expense-reports/:id/attachment'");
-  const end = server.indexOf("app.put(['/finance/expense-reports/:id',", start);
+  const end = server.indexOf("app.post(['/finance/expense-reports/:id/resubmit',", start);
   assert.ok(start > 0 && end > start);
   const noop = (_req, _res, next) => next();
   const isNdfManager = req => req.user?.role === 'TRESORIER';

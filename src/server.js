@@ -20,7 +20,7 @@ import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
 import { installmentOperationData, InstallmentPlanError, recordInstallmentPayment } from './lib/installmentPlan.js';
-import { ExpenseAttachmentError, expenseAttachmentSchema, storeExpenseAttachment, loadExpenseAttachment, sendExpenseAttachment } from './lib/expenseAttachments.js';
+import { ExpenseAttachmentError, expenseAttachmentSchema, expenseAttachmentHistorySchema, replaceExpenseReceipt, storeExpenseAttachment, loadExpenseAttachment, sendExpenseAttachment } from './lib/expenseAttachments.js';
 import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
 import { museumTeamDirectory } from './lib/museumTeam.js';
 import { museumPlanningReplacements, validMuseumPlanningCopy, swapMuseumPlanning } from './lib/museumPlanning.js';
@@ -562,6 +562,9 @@ const ensureExpenseReportColumns = async () => {
     ADD COLUMN IF NOT EXISTS "transferProofUploadedBy" TEXT;
   `);
   await prisma.$executeRawUnsafe(expenseAttachmentSchema);
+  for (const statement of expenseAttachmentHistorySchema.split(';').filter(sql => sql.trim())) {
+    await prisma.$executeRawUnsafe(statement);
+  }
   expenseReportColumnsEnsured = true;
 };
 
@@ -12497,13 +12500,64 @@ app.get(['/finance/expense-reports/:id/transfer-proof', '/api/finance/expense-re
     return res.status(500).json({ error: 'Impossible de consulter la preuve de virement.' });
   }
 });
-app.put(['/finance/expense-reports/:id', '/api/finance/expense-reports/:id'], requireAuth, async (req, res) => {
+app.post(['/finance/expense-reports/:id/resubmit', '/api/finance/expense-reports/:id/resubmit'], requireAuth, uploadLimiter, expenseReceiptUpload.single('file'), async (req, res) => {
   try {
     await ensureExpenseReportColumns();
-    if (req.body.status !== undefined && !isNdfManager(req)) {
+    const updated = await prisma.$transaction(async tx => {
+      const report = await tx.finance_expense_reports.findUnique({ where: { id: req.params.id } });
+      if (!report) throw new ExpenseAttachmentError('Note de frais introuvable.', 404);
+      const identifiers = [req.user.id, req.user.email].filter(Boolean);
+      if (!identifiers.some(id => [report.userId, report.createdBy, report.requestedByEmail].includes(id))) {
+        throw new ExpenseAttachmentError('Seul le déposant peut corriger cette note.', 403);
+      }
+      if (String(report.status).toLowerCase() !== 'returned' || report.transferProofFileName || report.financeTransactionId) {
+        throw new ExpenseAttachmentError('Seule une note retournée et non payée peut être corrigée.', 409);
+      }
+      const { type, description, date, notes = '' } = req.body;
+      const amount = Number(req.body.amount);
+      if (!['NDF avec justificatif', 'Frais KM'].includes(type)
+        || typeof description !== 'string' || !description.trim() || description.length > 2000
+        || !Number.isFinite(amount) || amount <= 0
+        || typeof notes !== 'string' || notes.length > 20000
+        || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+        || !Number.isFinite(new Date(date).getTime()) || new Date(date).toISOString().slice(0, 10) !== date) {
+        throw new ExpenseAttachmentError('Vérifiez le type, la description, le montant positif, la date et les détails de la note.', 400);
+      }
+      if (req.file) await replaceExpenseReceipt(tx, report, req.file, pathRoot);
+      else if (type === 'NDF avec justificatif' && !await loadExpenseAttachment(tx, report, 'receipt', pathRoot)) {
+        throw new ExpenseAttachmentError('Le justificatif est absent ou introuvable. Joignez un fichier avant de renvoyer la note.', 400);
+      }
+      return tx.finance_expense_reports.update({
+        where: { id: report.id },
+        data: {
+          type, description: description.trim(), amount, date: new Date(date), notes: notes.trim(),
+          status: 'open', approvedBy: null,
+          ...(req.file ? {
+            fileName: req.file.originalname,
+            fileUrl: `/api/finance/expense-reports/${report.id}/attachment`,
+            attachmentUrl: null, attachmentFileName: null, attachmentType: null,
+          } : {}),
+        },
+      });
+    }, { isolationLevel: 'Serializable' });
+    state.expenseReports = state.expenseReports.map(report => report.id === updated.id ? updated : report);
+    debouncedSave();
+    res.json({ report: updated });
+  } catch (error) {
+    console.error('Expense report resubmission failed:', error.message);
+    res.status(error instanceof ExpenseAttachmentError ? error.status : error.code === 'P2034' ? 409 : 500).json({
+      error: error instanceof ExpenseAttachmentError ? error.message : 'Correction non enregistrée. Actualisez puis réessayez ; conservez votre justificatif.',
+    });
+  }
+});
+
+const updateExpenseReportHandler = async (req, res) => {
+  try {
+    await ensureExpenseReportColumns();
+    if (!isNdfManager(req)) {
       return res.status(403).json({ error: 'Acces reserve a la gestion des NDF.' });
     }
-    if (String(req.body.status || '').toLowerCase() === 'paid') {
+    if (['paid', 'reimbursed'].includes(String(req.body.status || '').toLowerCase())) {
       return res.status(400).json({ error: 'Deposez la preuve de virement avant de valider le paiement.' });
     }
     // Filtrer les champs autorisés pour la mise à jour
@@ -12522,10 +12576,34 @@ app.put(['/finance/expense-reports/:id', '/api/finance/expense-reports/:id'], re
     console.log('📝 Mise à jour demandée pour:', req.params.id, '- données:', updateData);
     
     // Update in Prisma
-    const updated = await prisma.finance_expense_reports.update({
-      where: { id: req.params.id },
-      data: updateData
-    });
+    const updated = await prisma.$transaction(async tx => {
+      const existing = await tx.finance_expense_reports.findUnique({ where: { id: req.params.id } });
+      if (!existing) throw new ExpenseAttachmentError('Note de frais introuvable.', 404);
+      const previousStatus = String(existing.status).toLowerCase();
+      const nextStatus = updateData.status === undefined ? previousStatus : String(updateData.status).toLowerCase();
+      if (['paid', 'reimbursed'].includes(previousStatus) || existing.transferProofFileName || existing.financeTransactionId) {
+        throw new ExpenseAttachmentError('Une note payée ne peut plus être modifiée ou retournée.', 409);
+      }
+      if (previousStatus === 'returned') {
+        throw new ExpenseAttachmentError('Le déposant doit corriger et renvoyer cette note avant une nouvelle décision.', 409);
+      }
+      if (nextStatus === 'returned') {
+        if (!['open', 'pending', 'submitted', 'approved', 'processing'].includes(previousStatus)) {
+          throw new ExpenseAttachmentError('Seule une note en attente ou en traitement peut être retournée.', 409);
+        }
+        if (typeof updateData.statusNotes !== 'string' || !updateData.statusNotes.trim() || updateData.statusNotes.length > 2000) {
+          throw new ExpenseAttachmentError('Indiquez un motif de retour (2 000 caractères maximum).', 400);
+        }
+        return tx.finance_expense_reports.update({
+          where: { id: existing.id },
+          data: { status: 'returned', statusNotes: updateData.statusNotes.trim(), approvedBy: null },
+        });
+      }
+      if (updateData.status !== undefined && !['open', 'pending', 'submitted', 'approved', 'processing', 'closed', 'rejected'].includes(nextStatus)) {
+        throw new ExpenseAttachmentError('Statut de note de frais invalide.', 400);
+      }
+      return tx.finance_expense_reports.update({ where: { id: existing.id }, data: updateData });
+    }, { isolationLevel: 'Serializable' });
     
     // Update memory - convertir les dates en ISO string
     const reportToStore = {
@@ -12542,107 +12620,20 @@ app.put(['/finance/expense-reports/:id', '/api/finance/expense-reports/:id'], re
     res.json({ report: reportToStore });
   } catch (e) {
     console.error('❌ PUT /api/finance/expense-reports error:', e.message, e.code);
-    // Fallback: update in memory
-    const updatedData = { ...req.body, updatedAt: new Date().toISOString() };
-    state.expenseReports = state.expenseReports.map(r => r.id === req.params.id ? { ...r, ...updatedData } : r);
-    const report = state.expenseReports.find(r => r.id === req.params.id);
-    debouncedSave();
-    console.log('⚠️ Fallback mode - expense report mis à jour en mémoire:', req.params.id);
-    res.json({ report });
-  }
-});
-app.post(['/finance/expense-reports/:id/close', '/api/finance/expense-reports/:id/close'], requireAuth, (req, res) => {
-  state.expenseReports = state.expenseReports.map(r => r.id === req.params.id ? { ...r, status: 'closed', closedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } : r);
-  const report = state.expenseReports.find(r => r.id === req.params.id);
-  debouncedSave();
-  res.json({ report });
-});
-app.post(['/finance/expense-reports/:id/reimburse', '/api/finance/expense-reports/:id/reimburse'], requireAuth, (req, res) => {
-  state.expenseReports = state.expenseReports.map(r => r.id === req.params.id ? { ...r, status: 'reimbursed', reimbursedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } : r);
-  const report = state.expenseReports.find(r => r.id === req.params.id);
-  debouncedSave();
-  res.json({ report });
-});
-app.post(['/finance/expense-reports/:id/status', '/api/finance/expense-reports/:id/status'], requireAuth, async (req, res) => {
-  try {
-    const { status } = req.body;
-    await ensureExpenseReportColumns();
-    
-    // Get report before updating to notify creator
-    const reportBefore = state.expenseReports.find(r => r.id === req.params.id) || 
-                         await prisma.finance_expense_reports.findUnique({ where: { id: req.params.id } });
-    
-    // Update in Prisma
-    const updated = await prisma.finance_expense_reports.update({
-      where: { id: req.params.id },
-      data: { status, updatedAt: new Date() }
+    res.status(e instanceof ExpenseAttachmentError ? e.status : e.code === 'P2034' ? 409 : 500).json({
+      error: e instanceof ExpenseAttachmentError ? e.message : 'Modification non enregistrée. Actualisez puis réessayez.',
     });
-    
-    // Update memory
-    state.expenseReports = state.expenseReports.map(r => r.id === req.params.id ? { ...updated, updatedAt: updated.updatedAt.toISOString() } : r);
-    const report = state.expenseReports.find(r => r.id === req.params.id);
-    debouncedSave();
-    
-    // 🔔 CREATE NOTIFICATION: status change notification
-    // Notify the creator (userId) about the status change
-    if (reportBefore && reportBefore.userId) {
-      const statusMessages = {
-        'approved': '✅ approuvée',
-        'rejected': '❌ refusée',
-        'processing': '⏳ en traitement',
-        'reimbursed': '💰 remboursée',
-        'closed': '🔒 fermée'
-      };
-      const statusDisplay = statusMessages[status] || status;
-      const notificationMsg = `Votre note de frais (${reportBefore.description || 'sans description'}, ${reportBefore.amount}€) a été ${statusDisplay}`;
-      const notification = {
-        id: 'n' + Date.now(),
-        type: 'expense_report_status',
-        message: notificationMsg,
-        createdAt: new Date().toISOString(),
-        read: false,
-        metadata: { expenseReportId: req.params.id, userId: reportBefore.userId, status }
-      };
-      state.notifications.unshift(notification);
-      console.log('🔔 Notification changement statut:', notificationMsg);
-    }
-    
-    res.json({ report });
-  } catch (e) {
-    console.error('❌ POST /api/finance/expense-reports/:id/status error:', e.message);
-    // Fallback
-    const { status } = req.body;
-    const reportBefore = state.expenseReports.find(r => r.id === req.params.id);
-    
-    state.expenseReports = state.expenseReports.map(r => r.id === req.params.id ? { ...r, status, updatedAt: new Date().toISOString() } : r);
-    const report = state.expenseReports.find(r => r.id === req.params.id);
-    debouncedSave();
-    
-    // 🔔 Still send notification in fallback mode
-    if (reportBefore && reportBefore.userId) {
-      const statusMessages = {
-        'approved': '✅ approuvée',
-        'rejected': '❌ refusée',
-        'processing': '⏳ en traitement',
-        'reimbursed': '💰 remboursée',
-        'closed': '🔒 fermée'
-      };
-      const statusDisplay = statusMessages[status] || status;
-      const notificationMsg = `Votre note de frais (${reportBefore.description || 'sans description'}, ${reportBefore.amount}€) a été ${statusDisplay}`;
-      const notification = {
-        id: 'n' + Date.now(),
-        type: 'expense_report_status',
-        message: notificationMsg,
-        createdAt: new Date().toISOString(),
-        read: false,
-        metadata: { expenseReportId: req.params.id, userId: reportBefore.userId, status }
-      };
-      state.notifications.unshift(notification);
-    }
-    
-    res.json({ report });
   }
+};
+app.put(['/finance/expense-reports/:id', '/api/finance/expense-reports/:id'], requireAuth, updateExpenseReportHandler);
+app.post(['/finance/expense-reports/:id/close', '/api/finance/expense-reports/:id/close'], requireAuth, (req, res) => {
+  req.body = { ...req.body, status: 'closed' };
+  return updateExpenseReportHandler(req, res);
 });
+app.post(['/finance/expense-reports/:id/reimburse', '/api/finance/expense-reports/:id/reimburse'], requireAuth, requireNdfManager, (_req, res) => {
+  res.status(400).json({ error: 'Déposez la preuve de virement pour valider le paiement.' });
+});
+app.post(['/finance/expense-reports/:id/status', '/api/finance/expense-reports/:id/status'], requireAuth, updateExpenseReportHandler);
 app.delete(['/finance/expense-reports/:id', '/api/finance/expense-reports/:id'], requireAuth, (req, res) => {
   state.expenseReports = state.expenseReports.filter(r => r.id !== req.params.id);
   debouncedSave();
