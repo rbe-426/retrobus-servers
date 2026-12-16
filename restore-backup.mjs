@@ -3,7 +3,7 @@ import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
-import { expenseAttachmentSchema, storeExpenseAttachment } from './src/lib/expenseAttachments.js';
+import { expenseAttachmentSchema, expenseAttachmentHistorySchema, storeExpenseAttachment } from './src/lib/expenseAttachments.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -187,6 +187,9 @@ async function restoreBackup() {
       if (data && Array.isArray(data) && data.length > 0) {
         if (tableName === 'finance_expense_attachments') {
           await prisma.$executeRawUnsafe(expenseAttachmentSchema);
+          for (const statement of expenseAttachmentHistorySchema.split(';').filter(sql => sql.trim())) {
+            await prisma.$executeRawUnsafe(statement);
+          }
           for (const record of data) {
             if (typeof record.dataBase64 !== 'string' || !record.dataBase64.trim()) {
               throw new Error('Archive de pièce jointe NDF invalide.');

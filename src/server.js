@@ -12614,6 +12614,21 @@ const updateExpenseReportHandler = async (req, res) => {
     };
     
     state.expenseReports = state.expenseReports.map(r => r.id === req.params.id ? reportToStore : r);
+    if (req.body.status !== undefined && updated.userId) {
+      const statusLabels = {
+        returned: 'retournée pour correction', closed: 'refusée', rejected: 'refusée',
+        approved: 'approuvée', processing: 'mise en traitement', open: 'remise en attente',
+      };
+      const label = statusLabels[String(updated.status).toLowerCase()] || updated.status;
+      state.notifications.unshift({
+        id: uid(),
+        type: 'expense_report_status',
+        message: `Votre note de frais "${updated.description}" a été ${label}.${updated.statusNotes ? ` Motif : ${updated.statusNotes}` : ''}`,
+        createdAt: new Date().toISOString(),
+        read: false,
+        metadata: { expenseReportId: updated.id, userId: updated.userId, status: updated.status },
+      });
+    }
     debouncedSave();
     
     console.log('✅ Expense report mis à jour:', req.params.id, '- nouveau statut:', updated.status);
