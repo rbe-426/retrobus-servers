@@ -44,7 +44,10 @@ Receipts and transfer proofs are stored as bytes in PostgreSQL
 (`finance_expense_attachments`), not in server memory or ephemeral upload folders.
 Creating a report and storing its receipt is atomic; accepting a transfer proof
 and marking the report paid is also atomic. A database failure returns an error,
-never a memory-only success. Include this table in database backups.
+never a memory-only success. `npm run backup:full` includes these bytes as base64,
+and `restore-backup.mjs` restores them without overwriting existing archives.
+Database snapshots must also include this table. The backup command fails rather
+than silently omitting this table if it cannot be read.
 
 Apply `20261216130000_persist_expense_attachments` with `npx prisma migrate deploy`
 and regenerate Prisma before deployment. The existing NDF schema initializer

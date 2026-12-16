@@ -109,6 +109,13 @@ async function backupFromDatabase() {
         tables[tableName] = [];
       }
     }
+
+    // Keep binary receipts out of memory-state exports; archive them directly from PostgreSQL.
+    tables.finance_expense_attachments = await prisma.$queryRaw`
+      SELECT "reportId", "kind", "fileName", "mimeType", "createdAt",
+             encode("data", 'base64') AS "dataBase64"
+      FROM "finance_expense_attachments"
+    `;
     
     // Créer le dossier du backup
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);

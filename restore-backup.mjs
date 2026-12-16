@@ -3,6 +3,7 @@ import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
+import { expenseAttachmentSchema, storeExpenseAttachment } from './src/lib/expenseAttachments.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,6 +185,21 @@ async function restoreBackup() {
     // Restaurer les données de chaque table
     for (const [tableName, data] of Object.entries(backupData)) {
       if (data && Array.isArray(data) && data.length > 0) {
+        if (tableName === 'finance_expense_attachments') {
+          await prisma.$executeRawUnsafe(expenseAttachmentSchema);
+          for (const record of data) {
+            if (typeof record.dataBase64 !== 'string' || !record.dataBase64.trim()) {
+              throw new Error('Archive de pièce jointe NDF invalide.');
+            }
+            await storeExpenseAttachment(prisma, record.reportId, record.kind, {
+              originalname: record.fileName,
+              buffer: Buffer.from(record.dataBase64, 'base64'),
+            }, { preserveExisting: true });
+            totalRestored++;
+          }
+          console.log(`  ✅ ${data.length} pièces jointes NDF restaurées (archives existantes préservées)`);
+          continue;
+        }
         const model = tableModels[tableName];
         if (!model) {
           console.log(`  ⚠️  Table ${tableName} non trouvée dans le modèle`);
