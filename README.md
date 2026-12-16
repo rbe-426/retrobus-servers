@@ -55,6 +55,14 @@ IMAP errors from memory exhaustion or infrastructure restarts.
 
 ## Session connectivity
 
+The frontend shared API client, login, session validation/refresh, profile requests
+and CSRF requests use `src/lib/apiBase.js`: same-origin `/api` through the Vercel
+rewrite in production, `VITE_API_URL` in development. Explicit `/api` URLs pointing
+to the configured API are normalized by the CSRF client too. Other absolute URLs
+are unchanged. This keeps RetroMail and session checks on the same production
+route without repeated cross-origin fallback warnings. The proxy still depends
+on Railway and PostgreSQL availability; it does not cure an upstream timeout.
+
 The frontend distinguishes rejected credentials (401/403) from network failures,
 timeouts and server errors. Temporary failures keep the stored credentials,
 show a warning and do not trigger refresh-token requests or logout. Concurrent
