@@ -147,6 +147,10 @@ navigation. Reports appear as cards below the `xl` breakpoint and as a table on
 larger screens, with the same receipt and correction actions in both views.
 Creation and correction dialogs use the full screen on phones; the creation
 wizard shows a compact progress indicator with the current step's label.
+Status badges and totals share status normalization: `paid`, `PAID` and legacy
+`reimbursed` reports all contribute to the reimbursed amount. Legacy report type
+labels are also normalized for display. Previous return reasons remain visible
+as neutral history once a report is no longer returned or refused.
 
 NDF managers can return pending or approved/unpaid reports with a required reason
 (maximum 2,000 characters). `returned` is separate from a final refusal (`closed`).
