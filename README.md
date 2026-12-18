@@ -142,6 +142,12 @@ Validate with `node --test tests/expenseAttachments.test.js`.
 
 ### Returning a report for correction
 
+The depositor page at `/dashboard/ndf` uses the shared MyRBE layout and mobile
+navigation. Reports appear as cards below the `xl` breakpoint and as a table on
+larger screens, with the same receipt and correction actions in both views.
+Creation and correction dialogs use the full screen on phones; the creation
+wizard shows a compact progress indicator with the current step's label.
+
 NDF managers can return pending or approved/unpaid reports with a required reason
 (maximum 2,000 characters). `returned` is separate from a final refusal (`closed`).
 The depositor sees the reason and can correct the type, description, amount, date,
