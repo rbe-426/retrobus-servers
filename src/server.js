@@ -19,6 +19,7 @@ import {
 import { createTokenPair, verifyToken } from './lib/tokenService.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
+import { validateIneoSupport } from './lib/ineoSupport.js';
 import { installmentOperationData, InstallmentPlanError, recordInstallmentPayment } from './lib/installmentPlan.js';
 import { ExpenseAttachmentError, expenseAttachmentSchema, expenseAttachmentHistorySchema, replaceExpenseReceipt, storeExpenseAttachment, loadExpenseAttachment, sendExpenseAttachment } from './lib/expenseAttachments.js';
 import { createMuseumTicketingRouter } from './routes/museumTicketing.routes.js';
@@ -7653,6 +7654,8 @@ app.get(['/api/retro-requests/admin/all'], requireAuth, async (req, res) => {
 app.post(['/api/retro-requests'], requireAuth, async (req, res) => {
   try {
     const { title, description, category, priority, details } = req.body;
+    const supportError = validateIneoSupport(req.body);
+    if (supportError) return res.status(400).json({ error: supportError });
     
     if (!title || !description) {
       return res.status(400).json({ error: 'Title and description are required' });
