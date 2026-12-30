@@ -22,6 +22,11 @@ export function validateAnnouncementModules(raw, announcements) {
     if (typeof value !== 'boolean') fail('case activée/désactivée invalide.');
     return value;
   };
+  const direction = value => {
+    if (value == null || value === '') return '';
+    if (!['ALLER', 'RETOUR'].includes(value)) fail('sens invalide.');
+    return value;
+  };
   const sequence = value => {
     object(value);
     return {
@@ -44,6 +49,20 @@ export function validateAnnouncementModules(raw, announcements) {
     const seen = new Set();
     const value = {
       enabled: boolean(raw.enabled), before: sequence(raw.before), arrival: sequence(raw.arrival),
+      lines: list(raw.lines ?? [], 400).map(item => {
+        object(item);
+        const line = {
+          line: text(item.line, 80), direction: direction(item.direction),
+          lineText: text(item.lineText), destination: text(item.destination),
+          before: sequence(item.before), arrival: sequence(item.arrival),
+          intro: sequence(item.intro), welcome: sequence(item.welcome), terminus: sequence(item.terminus)
+        };
+        if (!line.direction) fail('sens de ligne obligatoire.');
+        const key = JSON.stringify(['line', line.line, line.direction]);
+        if (seen.has(key)) fail('ligne et sens dupliqués.');
+        seen.add(key);
+        return line;
+      }),
       traffic: list(raw.traffic, 200).map(item => {
         object(item);
         return { line: text(item.line, 80), text: text(item.text, 800) };
@@ -53,10 +72,11 @@ export function validateAnnouncementModules(raw, announcements) {
         if (!Number.isFinite(item.lat) || Math.abs(item.lat) > 90 || !Number.isFinite(item.lng) || Math.abs(item.lng) > 180) fail('coordonnées invalides.');
         const stop = {
           line: text(item.line, 80), city: text(item.city, 80), label: text(item.label, 120),
+          direction: direction(item.direction),
           lat: item.lat, lng: item.lng, stopText: text(item.stopText), lineText: text(item.lineText), directionText: text(item.directionText),
           custom: boolean(item.custom), before: sequence(item.before), arrival: sequence(item.arrival)
         };
-        const key = JSON.stringify([stop.line, stop.city, stop.label, stop.lat, stop.lng]);
+        const key = JSON.stringify([stop.line, stop.direction, stop.city, stop.label, stop.lat, stop.lng]);
         if (seen.has(key)) fail('arrêt dupliqué.');
         seen.add(key);
         return stop;

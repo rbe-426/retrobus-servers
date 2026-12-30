@@ -20,8 +20,24 @@ test('published content preserves ordered modules, manual variables and inherite
   input.before.blocks.push(block('LINE'), block('DIRECTION'), block('TRAFFIC'));
   const result = validateContentConfig({ announcementModules: input });
   assert.equal(result.error, undefined);
-  assert.deepEqual(result.value.announcementModules, input);
+  assert.deepEqual(result.value.announcementModules, { ...input, lines: [], stops: input.stops.map(s => ({ ...s, direction: '' })) });
   assert.equal(validateContentConfig({}).value.announcementModules, null);
+});
+
+test('line templates and stops remain independent in each direction', () => {
+  const input = modules();
+  const template = direction => ({
+    line: '402', direction, lineText: 'quatre cent deux', destination: direction,
+    before: sequence(), arrival: sequence(), intro: sequence(), welcome: sequence(), terminus: sequence()
+  });
+  input.lines = [template('ALLER'), template('RETOUR')];
+  input.stops[0].direction = 'ALLER';
+  input.stops.push({ ...input.stops[0], direction: 'RETOUR' });
+  const result = validateContentConfig({ announcementModules: input });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.value.announcementModules, input);
+  input.lines.push(template('ALLER'));
+  assert.match(validateContentConfig({ announcementModules: input }).error, /dupliqu/);
 });
 
 test('existing announcement references preserve their media dependency', () => {
