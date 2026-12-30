@@ -36,7 +36,7 @@ export const loginUser = async (req, res) => {
     // Créer les tokens JWT
     const { accessToken, refreshToken } = createTokenPair({
       userId: member.id,
-      email: email,
+      email: member.email,
       role: role,
       permissions: member.permissions || []
     });
