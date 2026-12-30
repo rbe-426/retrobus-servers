@@ -5799,7 +5799,7 @@ app.get(['/ineo/desktop-releases', '/api/ineo/desktop-releases'], requireAuth, r
 });
 
 app.get(['/ineo/content-capabilities', '/api/ineo/content-capabilities'], requireAuth, requireIneoOperationsAccess, (_req, res) => {
-  res.json({ announcementModules: 1, lineAnnouncementModules: 1 });
+  res.json({ announcementModules: 1, lineAnnouncementModules: 1, announcementInheritance: 1 });
 });
 
 app.post(['/ineo/desktop-releases', '/api/ineo/desktop-releases'], requireAuth, requireIneoOperationsAccess, async (req, res) => {

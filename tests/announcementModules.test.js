@@ -9,6 +9,7 @@ const sequence = () => ({
 });
 const modules = () => ({
   enabled: true, before: sequence(), arrival: { enabled: false, distanceMeters: 50, blocks: [] },
+  intro: sequence(), welcome: sequence(), terminus: sequence(),
   traffic: [{ line: '402', text: 'Déviation en centre-ville' }],
   stops: [{ line: '402', city: 'Ville', label: 'Gare', lat: 48, lng: 2,
     stopText: 'Gare centrale', lineText: 'quatre cent deux', directionText: 'Centre-ville',
@@ -27,9 +28,10 @@ test('published content preserves ordered modules, manual variables and inherite
 test('line templates and stops remain independent in each direction', () => {
   const input = modules();
   const template = direction => ({
-    line: '402', direction, lineText: 'quatre cent deux', destination: direction,
+    line: '402', direction, custom: false, lineText: 'quatre cent deux', destination: direction,
     before: sequence(), arrival: sequence(), intro: sequence(), welcome: sequence(), terminus: sequence()
   });
+
   input.lines = [template('ALLER'), template('RETOUR')];
   input.stops[0].direction = 'ALLER';
   input.stops.push({ ...input.stops[0], direction: 'RETOUR' });
@@ -38,6 +40,21 @@ test('line templates and stops remain independent in each direction', () => {
   assert.deepEqual(result.value.announcementModules, input);
   input.lines.push(template('ALLER'));
   assert.match(validateContentConfig({ announcementModules: input }).error, /dupliqu/);
+});
+
+test('old line compositions remain custom while new inheritance is persisted', () => {
+  const input = modules();
+  input.lines = [{
+    line: '402', direction: 'ALLER', lineText: '402', destination: 'Gare',
+    before: sequence(), arrival: sequence(), intro: sequence(), welcome: sequence(), terminus: sequence()
+  }];
+  assert.equal(validateContentConfig({ announcementModules: input }).value.announcementModules.lines[0].custom, true);
+  input.lines[0].custom = false;
+  const stored = validateContentConfig({ announcementModules: input }).value.announcementModules;
+  assert.equal(stored.lines[0].custom, false);
+  assert.deepEqual(stored.intro, input.intro);
+  assert.deepEqual(stored.welcome, input.welcome);
+  assert.deepEqual(stored.terminus, input.terminus);
 });
 
 test('existing announcement references preserve their media dependency', () => {

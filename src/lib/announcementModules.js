@@ -49,10 +49,14 @@ export function validateAnnouncementModules(raw, announcements) {
     const seen = new Set();
     const value = {
       enabled: boolean(raw.enabled), before: sequence(raw.before), arrival: sequence(raw.arrival),
+      intro: sequence(raw.intro ?? { enabled: false, distanceMeters: 150, blocks: [] }),
+      welcome: sequence(raw.welcome ?? { enabled: false, distanceMeters: 150, blocks: [] }),
+      terminus: sequence(raw.terminus ?? { enabled: false, distanceMeters: 150, blocks: [] }),
       lines: list(raw.lines ?? [], 400).map(item => {
         object(item);
         const line = {
           line: text(item.line, 80), direction: direction(item.direction),
+          custom: item.custom == null ? true : boolean(item.custom),
           lineText: text(item.lineText), destination: text(item.destination),
           before: sequence(item.before), arrival: sequence(item.arrival),
           intro: sequence(item.intro), welcome: sequence(item.welcome), terminus: sequence(item.terminus)
