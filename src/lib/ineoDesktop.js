@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { validateAnnouncementModules } from './announcementModules.js';
 
 // Plan d'un véhicule vu de dessus : largeur = PLAN_ASPECT x hauteur. Les écrans y sont placés en pourcentages.
 export const PLAN_ASPECT = 2.5;
@@ -88,7 +89,9 @@ export function validateContentConfig(config) {
   const norms = sanitizeNorms(config.norms);
   const exceptional = sanitizeExceptional(config.exceptional);
   const files = [...new Set([...announcements.map((item) => item.soundFile), ...screens.flatMap((item) => [item.offlineImage, item.onlineImage]), norms?.screens.baseImage].filter(Boolean))];
-  return { value: { announcements, screens, lines, norms, exceptional, files } };
+  const modules = validateAnnouncementModules(config.announcementModules, announcements);
+  if (modules.error) return { error: modules.error };
+  return { value: { announcements, screens, lines, norms, exceptional, files, announcementModules: modules.value } };
 }
 
 const EXCEPTIONAL_SCOPES = ['ALL', 'LINES', 'STOPS'];
