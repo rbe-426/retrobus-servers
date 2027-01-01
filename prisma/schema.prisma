@@ -558,10 +558,56 @@ model FinanceClient {
   notes        String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime
+  portalAccount ClientPortalAccount?
 
   @@index([name])
   @@index([portfolioId])
   @@index([status])
+}
+
+// Accès d'un client à son espace sur le site externe (un seul par fiche client)
+model ClientPortalAccount {
+  id                         String        @id
+  clientId                   String        @unique
+  identifier                 String        @unique
+  email                      String        @unique
+  passwordHash               String
+  mustChangePassword         Boolean       @default(true)
+  temporaryPasswordExpiresAt DateTime?
+  tokenVersion               Int           @default(0)
+  isActive                   Boolean       @default(true)
+  avatar                     Bytes?
+  avatarMime                 String?
+  lastLoginAt                DateTime?
+  createdBy                  String?
+  createdAt                  DateTime      @default(now())
+  updatedAt                  DateTime      @default(now())
+  client                     FinanceClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@map("client_portal_accounts")
+}
+
+// Preuve d'une signature électronique faite par un client depuis son espace (une par document)
+model ClientDocumentSignature {
+  id             String   @id
+  documentId     String   @unique
+  clientId       String
+  accountId      String
+  documentType   String
+  documentNumber String
+  documentAmount Float
+  signerName     String
+  signerRole     String?
+  mention        String
+  termsVersion   String
+  signedAt       DateTime @default(now())
+  documentHtml   String
+  documentSha256 String
+  ipAddress      String?
+  userAgent      String?
+
+  @@index([clientId])
+  @@map("client_document_signatures")
 }
 model FinanceArticle {
   id          String   @id
@@ -1995,7 +2041,10 @@ model scheduled_operations {
   estimatedEndDate             DateTime?
   paymentsCount                Int                            @default(0)
   paymentPlan                  Json?
+  clientId                     String?
   scheduled_operation_payments scheduled_operation_payments[]
+
+  @@index([clientId])
 }
 
 model site_users {

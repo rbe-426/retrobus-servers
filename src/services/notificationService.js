@@ -129,6 +129,49 @@ export async function sendRetromailPasswordResetEmail(recipientEmail, member, te
   }
 }
 
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+
+export const CLIENT_PORTAL_URL = (process.env.CLIENT_PORTAL_URL || 'https://www.association-rbe.fr/compte').replace(/\/+$/, '');
+
+/** Envoie au client son identifiant et son mot de passe provisoire. Renvoie false si l'e-mail n'a pas pu partir. */
+export async function sendClientPortalAccessEmail({ email, client, identifier, temporaryPassword, expiresAt }) {
+  try {
+    if (!noreplyUserId || !getMailSession(noreplyUserId)) {
+      console.warn('⚠️ NoReply account not connected, client portal access email not sent');
+      return false;
+    }
+    const name = String(client?.company || client?.name || '').trim();
+    const limit = expiresAt ? new Date(expiresAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Paris' }) : null;
+    const lines = [
+      `Bonjour${name ? ` ${name}` : ''},`,
+      '',
+      'Votre Compte RBE est ouvert. Vous y retrouvez vos devis, vos factures et vos échéanciers, et vous pouvez y mettre à jour vos coordonnées.',
+      '',
+      `Identifiant : ${identifier}`,
+      `Mot de passe provisoire : ${temporaryPassword}`,
+      '',
+      `Ce mot de passe provisoire est à usage unique${limit ? ` et reste valable jusqu’au ${limit}` : ''}. À votre première connexion, vous choisirez votre propre mot de passe.`,
+      '',
+      `Connexion : ${CLIENT_PORTAL_URL}`,
+      '',
+      'Si vous n’attendiez pas ce message, vous pouvez l’ignorer : aucun accès n’est possible sans ces informations.',
+      '',
+      'RétroBus Essonne',
+    ];
+    await sendEmail(noreplyUserId, {
+      to: email,
+      subject: 'Votre Compte RBE - identifiant et mot de passe provisoire',
+      body: lines.join('\n'),
+      html: convertTextToHtml(lines.map(escapeHtml).join('\n'), { actionLink: CLIENT_PORTAL_URL, actionText: 'Ouvrir mon Compte RBE' }),
+      fromName: 'RétroBus Essonne',
+    });
+    return true;
+  } catch (error) {
+    console.error('❌ Failed to send client portal access email:', error.message);
+    return false;
+  }
+}
+
 /**
  * Helper function to replace variables in text
  * Supports {{variable}} and {{object.property}} syntax

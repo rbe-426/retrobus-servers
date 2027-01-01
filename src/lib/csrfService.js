@@ -153,7 +153,10 @@ export const csrfProtection = (req, res, next) => {
   // Le logiciel embarqué Inéo RétroBus (UC) s'identifie sans session ni cookie : il ne peut pas fournir de jeton CSRF.
   const isIneoUcIdentify = req.path === '/api/ineo-rbe-desktop/identify' || req.path === '/api/ineo-rbe-desktop/sync' || req.path === '/api/ineo-rbe-desktop/maintenance/check' || req.path === '/api/ineo-rbe-desktop/console/activate' || req.path === '/api/ineo-rbe-desktop/service-event' || req.path === '/api/ineo-rbe-desktop/position';
   
-  if (publicRoutes.some(route => req.path === route) || isPublicBulletinTokenMutation || isExpenseReportsRoute || isBot920ServiceRoute || isIneoUcIdentify) {
+  // Espace client du site externe : authentifié par un jeton envoyé en en-tête (jamais par cookie), donc sans risque CSRF.
+  const isClientPortalRoute = req.path.startsWith('/api/client-portal/');
+
+  if (publicRoutes.some(route => req.path === route) || isPublicBulletinTokenMutation || isExpenseReportsRoute || isBot920ServiceRoute || isIneoUcIdentify || isClientPortalRoute) {
     console.log(`✅ Bypassing CSRF for public route: ${req.path}`);
     return next();
   }

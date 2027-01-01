@@ -16,7 +16,9 @@ import {
   verifyPassword, 
   validatePasswordStrength 
 } from './lib/passwordUtils.js';
-import { createTokenPair, verifyToken } from './lib/tokenService.js';
+import tokenService, { createTokenPair, verifyToken } from './lib/tokenService.js';
+import { deriveClientTokenKey } from './lib/clientPortal.js';
+import { createClientPortalRouters } from './routes/clientPortal.routes.js';
 import { maintenanceInput, serviceScheduleInput, MaintenanceInputError } from './lib/vehicleMaintenanceInput.js';
 import { vehicleFuelInput, FuelInputError } from './lib/vehicleFuelInput.js';
 import { validateIneoSupport } from './lib/ineoSupport.js';
@@ -52,7 +54,7 @@ import retrostudioRoutes from './routes/retrostudio.routes.js';
 import museeRoutes from './routes/musee.routes.js';
 import bot920Routes from './routes/bot920.routes.js';
 import { createBot920ConfigRouter } from './routes/bot920Config.routes.js';
-import { sendExpenseReportNotification, sendTemplatedEmail, setNoreplyUserId } from './services/notificationService.js';
+import { sendClientPortalAccessEmail, sendExpenseReportNotification, sendTemplatedEmail, setNoreplyUserId } from './services/notificationService.js';
 import { createMailSession } from './services/mailService.js';
 // � Import module de calcul des KPI historiques
 import { 
@@ -948,7 +950,7 @@ app.use((req, res, next) => {
   }
   
   res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD');
-  res.header('Access-Control-Allow-Headers', 'Origin,X-Requested-With,Content-Type,Accept,Authorization,x-qr-token,x-user-matricule,X-CSRF-Token,x-csrf-token');
+  res.header('Access-Control-Allow-Headers', 'Origin,X-Requested-With,Content-Type,Accept,Authorization,x-qr-token,x-user-matricule,X-CSRF-Token,x-csrf-token,X-Client-Token');
   res.header('Access-Control-Allow-Credentials', 'true');
   res.header('Access-Control-Max-Age', '3600'); // 1 heure
   
@@ -2259,6 +2261,17 @@ app.use('/api/process-parc', processParcRoutes);
 
 // Routes Le Musée (authentification séparée et sécurisée)
 app.use('/api/musee', museeRoutes);
+
+// Espace client du site externe (jetons distincts de ceux d'URBEX) et gestion des accès depuis URBEX
+const clientPortalRouters = createClientPortalRouters({
+  prisma,
+  requireAuth,
+  tokenKey: deriveClientTokenKey(tokenService.TOKEN_SECRET),
+  sendAccessEmail: sendClientPortalAccessEmail,
+  auditLog,
+});
+app.use('/api/client-portal', clientPortalRouters.portal);
+app.use('/api/finance/clients', clientPortalRouters.admin);
 
 // TODO: Ajouter d'autres routes modulaires
 // app.use('/api/members', memberRoutes);
@@ -14017,6 +14030,8 @@ app.post('/api/finance/scheduled-operations', requireAuth, async (req, res) => {
       remainingTotalAmount: totalAmount,
       paymentsCount: 0,
       estimatedEndDate: req.body.estimatedEndDate ? new Date(req.body.estimatedEndDate) : null,
+      // Client débiteur : l'échéancier apparaît alors dans son espace client
+      clientId: req.body.clientId ? String(req.body.clientId) : null,
       ...(req.body.paymentPlan !== undefined ? installmentOperationData(req.body.paymentPlan) : {}),
     };
     
@@ -14055,7 +14070,10 @@ app.put('/api/finance/scheduled-operations/:id', requireAuth, async (req, res) =
         const payments = await tx.scheduled_operation_payments.count({ where: { scheduledOperationId: existing.id } });
         return tx.scheduled_operations.update({
           where: { id: existing.id },
-          data: installmentOperationData(req.body.paymentPlan, existing, payments > 0),
+          data: {
+            ...installmentOperationData(req.body.paymentPlan, existing, payments > 0),
+            ...(req.body.clientId !== undefined ? { clientId: req.body.clientId ? String(req.body.clientId) : null } : {}),
+          },
         });
       }
       return tx.scheduled_operations.update({ where: { id: existing.id }, data: updateData });
